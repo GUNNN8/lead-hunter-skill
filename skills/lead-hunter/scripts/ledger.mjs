@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 /**
- * Lead Hunter — Zero-dependency local deduplication ledger & exporter (v0.2)
+ * Lead Hunter — Zero-dependency local deduplication ledger, quality lint & exporter (v0.3)
  * Compatible with Node.js >= 18 (pure ESM, no third-party packages).
  *
- * Subcommands:
- *   init      --dir <dataDir>
- *   keys      --dir <dataDir>
- *   append    --dir <dataDir> (--file <batch.json> | --stdin) [--max-age-days 90] [--channel <ch>] [--run-id <id>]
- *   mark-seen --dir <dataDir> --channel <ch> (--url <url> [--reason <text>] | --file <json> | --stdin)
- *   report    --dir <dataDir> --channel <channel> [--run-id <id>] [--date YYYY-MM-DD]
- *   invalid   --dir <dataDir>
+ * Subcommands (all support --dir <rootDir> [--profile <slug>]):
+ *   profiles   --dir <rootDir>
+ *   schema
+ *   init       --dir <rootDir> [--profile <slug>]
+ *   keys       --dir <rootDir> [--profile <slug>] [--channel <ch>] [--seen-limit 200]
+ *   append     --dir <rootDir> [--profile <slug>] (--file <batch.json> | --stdin) [--max-age-days 90] [--channel <ch>] [--run-id <id>]
+ *   mark-seen  --dir <rootDir> [--profile <slug>] --channel <ch> (--url <url> [--reason <text>] | --file <json> | --stdin)
+ *   record-run --dir <rootDir> [--profile <slug>] (--file <summary.json> | --stdin) [--channel <ch>] [--run-id <id>]
+ *   report     --dir <rootDir> [--profile <slug>] --channel <channel> [--run-id <id>] [--date YYYY-MM-DD] [--summary-file <summary.json>]
+ *   sync       --dir <rootDir> [--profile <slug>]
+ *   stats      --dir <rootDir> [--profile <slug>] [--channel <ch>]
+ *   invalid    --dir <rootDir> [--profile <slug>]
  */
 
 import fs from 'node:fs';
@@ -18,7 +23,10 @@ import { fileURLToPath } from 'node:url';
 
 export const CSV_BOM = '\uFEFF';
 export const DEFAULT_MAX_AGE_DAYS = 90;
-export const COMPETITOR_NO_COMMENT_NOTE = '同行帖下勿留评';
+export const DEFAULT_SEEN_LIMIT = 200;
+export const DM_SIMILARITY_THRESHOLD = 0.55;
+export const COMMENT_POACH_GUARD_NOTE = '非本人主帖评论区勿留评';
+export const COMPETITOR_NO_COMMENT_NOTE = COMMENT_POACH_GUARD_NOTE;
 
 export const CSV_HEADERS = [
   '唯一键',
@@ -65,11 +73,35 @@ const PLACEHOLDER_BUYER_NAMES = new Set([
   '未知',
   '未知用户',
   '匿名用户',
+  '匿名',
+  '已注销',
+  '用户已注销',
+  '小红薯',
+  '小红书用户',
+  '默认昵称',
+  'momo',
+  'momo酱',
   'unknown',
   'anonymous',
+  'anonymous member',
+  'anonymous participant',
+  'facebook user',
   'user',
   'buyer',
 ]);
+
+const XHS_BANNED_COMMENT_PATTERNS = [
+  {
+    label: '联系方式引流词',
+    regex: /(加\s*[vV微]|(?<![a-zA-Z])(?:vx|wx)(?![a-zA-Z])|微信号?|私聊我|私我|滴我|留联系方式|主页看联系方式)/i,
+  },
+  { label: '硬广推销吞评词', regex: /(源头厂家直供|全网最低价|专业承接|欢迎询价|工厂直销|一条龙服务|下单立减)/i },
+];
+
+const FB_SPAM_TEMPLATE_PATTERNS = [
+  { label: '模板垃圾开场', regex: /dear\s+sir\s*\/?\s*madam/i },
+  { label: '中式硬广套话', regex: /(leading\s+manufacturer\s+in\s+china|high\s+quality[,\s]+competitive\s+price|whatsapp\s+me\s+for\s+best\s+rate|100%\s+customizable|free\s+shipping\s+worldwide)/i },
+];
 
 const CHANNEL_ALIASES = {
   xhs: 'xiaohongshu',
@@ -133,6 +165,100 @@ const EN_MONTHS = {
   december: 12,
 };
 
+export function sanitizeProfileSlug(input) {
+  const raw = String(input || '').trim();
+  if (!raw || raw.toLowerCase() === 'default') return '';
+  if (raw.includes('..') || /[/\\:\0]/.test(raw)) {
+    throw new Error(`非法的业务档案标识（禁止包含路径分隔符或 ..）：${raw}`);
+  }
+  if (!/^[\p{L}\p{N}_-]+$/u.test(raw)) {
+    throw new Error(`非法的业务档案标识（仅支持中英文、数字、下划线与短横线）：${raw}`);
+  }
+  return raw;
+}
+
+export function resolveDataDir(baseDir, profile = '') {
+  const root = path.resolve(baseDir);
+  const slug = sanitizeProfileSlug(profile);
+  if (!slug) return root;
+  return path.join(root, 'profiles', slug);
+}
+
+function readProfileTitle(dirPath) {
+  const profilePath = path.join(dirPath, 'my-profile.md');
+  if (!fs.existsSync(profilePath)) return '';
+  try {
+    const firstLine = fs.readFileSync(profilePath, 'utf8').split(/\r?\n/).find((l) => l.trim().startsWith('#'));
+    return firstLine ? firstLine.replace(/^#+\s*/, '').trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function readProfileSummary(slug, dirPath) {
+  const { jsonPath, csvPath } = getLedgerPaths(dirPath);
+  const hasProfileMd = fs.existsSync(path.join(dirPath, 'my-profile.md'));
+  const hasLedger = fs.existsSync(jsonPath) || fs.existsSync(csvPath);
+  let totalLeads = 0;
+  let totalRuns = 0;
+  let seenPostsCount = 0;
+  let updatedAt = '';
+  if (fs.existsSync(jsonPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      if (Array.isArray(raw)) {
+        totalLeads = raw.length;
+      } else {
+        totalLeads = Array.isArray(raw.leads) ? raw.leads.length : 0;
+        seenPostsCount = Array.isArray(raw.seen_posts) ? raw.seen_posts.length : 0;
+        totalRuns = Array.isArray(raw.runs) ? raw.runs.length : 0;
+        updatedAt = String(raw.updated_at || '');
+      }
+    } catch {
+      // ignore corrupted json during listing
+    }
+  }
+  return {
+    slug,
+    data_dir: dirPath,
+    title: readProfileTitle(dirPath),
+    has_profile_md: hasProfileMd,
+    has_ledger: hasLedger,
+    total_leads: totalLeads,
+    seen_posts_count: seenPostsCount,
+    total_runs: totalRuns,
+    updated_at: updatedAt,
+  };
+}
+
+export function listProfiles(baseDir) {
+  const root = path.resolve(baseDir);
+  const profiles = [];
+
+  if (fs.existsSync(root)) {
+    const defaultSummary = readProfileSummary('default', root);
+    if (defaultSummary.has_profile_md || defaultSummary.has_ledger) {
+      profiles.push(defaultSummary);
+    }
+
+    const profilesDir = path.join(root, 'profiles');
+    if (fs.existsSync(profilesDir)) {
+      const entries = fs.readdirSync(profilesDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const fullDir = path.join(profilesDir, entry.name);
+        profiles.push(readProfileSummary(entry.name, fullDir));
+      }
+    }
+  }
+
+  return {
+    root_dir: root,
+    count: profiles.length,
+    profiles,
+  };
+}
+
 export function normalizeChannel(input) {
   const raw = String(input || '').trim().toLowerCase();
   if (!raw) return 'other';
@@ -161,7 +287,13 @@ export function canonicalizeUrl(input) {
   try {
     const parsed = new URL(raw);
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
-    const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    let pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    if (host === 'xiaohongshu.com') {
+      const xhsNoteMatch = pathname.match(/^\/(?:search_result|discovery\/item)\/([a-f0-9]{16,32})$/i);
+      if (xhsNoteMatch) {
+        pathname = `/explore/${xhsNoteMatch[1].toLowerCase()}`;
+      }
+    }
 
     const keptParams = [];
     for (const [k, v] of parsed.searchParams.entries()) {
@@ -196,7 +328,10 @@ export function normalizeName(input) {
 
 export function isSpecificBuyerName(input) {
   const norm = normalizeName(input);
-  return norm.length >= 2 && !PLACEHOLDER_BUYER_NAMES.has(norm);
+  if (!norm || PLACEHOLDER_BUYER_NAMES.has(norm)) return false;
+  // Require at least 2 alphanumeric/CJK characters so single-emoji or pure-symbol handles (e.g. "😴") never collide.
+  const meaningfulChars = Array.from(norm.replace(/[^\p{L}\p{N}]/gu, ''));
+  return meaningfulChars.length >= 2;
 }
 
 export function normalizeSourceType(input) {
@@ -271,7 +406,6 @@ function parseReferenceDate(refDateStr) {
 
 /**
  * Parses absolute or Chinese/English relative post/comment timestamps into { normalizedDate, ageDays }.
- * Examples: "2026-11-20", "编辑于 2025-08-01", "11-15", "3天前", "2个月前", "1年前", "5d", "3w", "4mo", "2 months ago", "Nov 10, 2026".
  */
 export function parseSignalDate(input, refDateStr = todayDateString()) {
   const raw = String(input || '').trim();
@@ -344,7 +478,7 @@ export function parseSignalDate(input, refDateStr = todayDateString()) {
   const enYears = lower.match(/^(\d+)\s*(y|yr|yrs|year|years)(\s+ago)?$/i);
   if (enYears) return buildFromAge(Number(enYears[1]) * 365);
 
-  // 4. English Month Day[, Year] (e.g. "Nov 15, 2026", "October 2, 2025", "15 Nov 2026")
+  // 4. English Month Day[, Year]
   const enMdy = cleaned.match(
     /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$/i,
   );
@@ -386,6 +520,119 @@ export function parseSignalDate(input, refDateStr = todayDateString()) {
   }
 
   return { raw, normalizedDate: '', ageDays: null };
+}
+
+export function computeTextSimilarity(textA, textB) {
+  const clean = (s) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]/gu, '');
+  const a = clean(textA);
+  const b = clean(textB);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+
+  const charsA = Array.from(a);
+  const charsB = Array.from(b);
+  const n = Math.min(3, charsA.length, charsB.length);
+  if (n <= 1) return 0;
+
+  const toNgrams = (chars) => {
+    const set = new Set();
+    for (let i = 0; i <= chars.length - n; i += 1) {
+      set.add(chars.slice(i, i + n).join(''));
+    }
+    return set;
+  };
+
+  const setA = toNgrams(charsA);
+  const setB = toNgrams(charsB);
+  let intersection = 0;
+  for (const gram of setA) {
+    if (setB.has(gram)) intersection += 1;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : Number((intersection / union).toFixed(3));
+}
+
+export function lintLeadDrafts(lead, comparisonLeads = []) {
+  const warnings = [];
+
+  if (lead.source_type === 'buyer_post' && lead.public_reply_draft) {
+    for (const rule of XHS_BANNED_COMMENT_PATTERNS) {
+      const m = lead.public_reply_draft.match(rule.regex);
+      if (m) {
+        warnings.push({
+          code: 'xhs_comment_banned_word',
+          severity: 'high',
+          buyer_name: lead.buyer_name,
+          message: `公开评论草稿命中高危${rule.label}「${m[0]}」，易触发吞评限流，请改为纯工艺/选型软建议。`,
+        });
+      }
+    }
+  }
+
+  const combinedDraft = `${lead.public_reply_draft || ''}\n${lead.dm_draft || ''}`;
+  for (const rule of FB_SPAM_TEMPLATE_PATTERNS) {
+    const m = combinedDraft.match(rule.regex);
+    if (m) {
+      warnings.push({
+        code: 'fb_spam_template',
+        severity: 'medium',
+        buyer_name: lead.buyer_name,
+        message: `英文草稿命中${rule.label}「${m[0]}」，容易被海外买家当垃圾开发信，请改写为 2~4 句自然 B2B 口语。`,
+      });
+    }
+  }
+
+  if (lead.source_type === 'competitor_comment') {
+    const ev = String(lead.evidence_quote || '').trim();
+    const evLen = Array.from(ev).length;
+    const hasContextTag = /[《\[【]/.test(ev) || /(评论：|评论:|comment:)/i.test(ev);
+    if (evLen < 14 && !hasContextTag) {
+      warnings.push({
+        code: 'short_contextless_evidence',
+        severity: 'low',
+        buyer_name: lead.buyer_name,
+        message: `评论截流原文较短（${evLen} 字），建议补充原帖主题前缀（如「《原帖标题》评论：${ev}」）方便在总表中快速看懂需求。`,
+      });
+    }
+  }
+
+  if (!isSpecificBuyerName(lead.buyer_name) && !lead.author_url) {
+    warnings.push({
+      code: 'generic_name_missing_author_url',
+      severity: 'medium',
+      buyer_name: lead.buyer_name,
+      message: `买家昵称「${lead.buyer_name}」属于高频通用/纯表情名且缺少主页链接，建议补抓 author_url 防原帖参数过期后失联。`,
+    });
+  }
+
+  const dmText = String(lead.dm_draft || '').trim();
+  if (Array.from(dmText).length >= 20 && comparisonLeads.length > 0) {
+    let bestSim = 0;
+    let bestPeer = '';
+    for (const peer of comparisonLeads) {
+      if (!peer || normalizeChannel(peer.channel) !== lead.channel || !peer.dm_draft) continue;
+      const sim = computeTextSimilarity(dmText, peer.dm_draft);
+      if (sim > bestSim) {
+        bestSim = sim;
+        bestPeer = peer.buyer_name || '';
+      }
+    }
+    if (bestSim >= DM_SIMILARITY_THRESHOLD) {
+      warnings.push({
+        code: 'dm_too_similar',
+        severity: 'medium',
+        buyer_name: lead.buyer_name,
+        similarity: bestSim,
+        similar_to: bestPeer,
+        message: `私信草稿与近期买家「${bestPeer}」高度雷同（相似度 ${Math.round(bestSim * 100)}%），建议错开开头/结尾句式与筹码组合以降低平台风控。`,
+      });
+    }
+  }
+
+  return warnings;
 }
 
 export function escapeCsvCell(value) {
@@ -476,6 +723,7 @@ function getLedgerPaths(dataDir) {
     dataDir: resolved,
     jsonPath: path.join(resolved, 'leads.json'),
     csvPath: path.join(resolved, 'leads.csv'),
+    pendingCsvPath: path.join(resolved, 'leads.pending.csv'),
     reportsDir: path.join(resolved, 'reports'),
   };
 }
@@ -483,7 +731,16 @@ function getLedgerPaths(dataDir) {
 function readCsvManualEdits(csvPath) {
   const edits = new Map();
   if (!fs.existsSync(csvPath)) return edits;
-  const rows = parseCsv(fs.readFileSync(csvPath, 'utf8'));
+  let content = '';
+  try {
+    content = fs.readFileSync(csvPath, 'utf8');
+  } catch (err) {
+    if (err && ['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) {
+      return edits;
+    }
+    throw err;
+  }
+  const rows = parseCsv(content);
   if (rows.length < 2) return edits;
 
   const header = rows[0].map((h) => h.trim());
@@ -508,6 +765,7 @@ export function loadStore(dataDir) {
   const { jsonPath, csvPath } = getLedgerPaths(dataDir);
   let leads = [];
   let seenPosts = [];
+  let runs = [];
   if (fs.existsSync(jsonPath)) {
     const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
     if (Array.isArray(raw)) {
@@ -515,6 +773,7 @@ export function loadStore(dataDir) {
     } else {
       leads = Array.isArray(raw.leads) ? raw.leads : [];
       seenPosts = Array.isArray(raw.seen_posts) ? raw.seen_posts : [];
+      runs = Array.isArray(raw.runs) ? raw.runs : [];
     }
   }
 
@@ -531,40 +790,93 @@ export function loadStore(dataDir) {
       };
     });
   }
-  return { leads, seenPosts };
+  return { leads, seenPosts, runs };
 }
 
 export function loadLeads(dataDir) {
   return loadStore(dataDir).leads;
 }
 
-export function saveStore(dataDir, leads, seenPosts = []) {
-  const { dataDir: dir, jsonPath, csvPath } = getLedgerPaths(dataDir);
+function writeJsonAtomic(jsonPath, text) {
+  const tmpPath = `${jsonPath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmpPath, text, 'utf8');
+  fs.renameSync(tmpPath, jsonPath);
+}
+
+export function writeCsvSafe(csvPath, pendingCsvPath, csvText, writeFileFn = fs.writeFileSync) {
+  try {
+    writeFileFn(csvPath, csvText, 'utf8');
+    if (fs.existsSync(pendingCsvPath)) {
+      fs.rmSync(pendingCsvPath, { force: true });
+    }
+    return { csvLocked: false, csvPath, pendingCsvPath: '', csvWarning: '' };
+  } catch (err) {
+    if (err && ['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) {
+      fs.writeFileSync(pendingCsvPath, csvText, 'utf8');
+      return {
+        csvLocked: true,
+        csvPath,
+        pendingCsvPath,
+        csvWarning: `检测到 ${path.basename(csvPath)} 正被 Excel/WPS 占用（${err.code}），数据已安全保存至 leads.json 并暂存到 ${path.basename(pendingCsvPath)}；关闭表格后执行 sync 命令即可回刷。`,
+      };
+    }
+    throw err;
+  }
+}
+
+export function saveStore(dataDir, leads, seenPosts = [], runs = [], options = {}) {
+  const { dataDir: dir, jsonPath, csvPath, pendingCsvPath } = getLedgerPaths(dataDir);
   fs.mkdirSync(dir, { recursive: true });
   const payload = {
-    schema_version: 2,
+    schema_version: 3,
     updated_at: new Date().toISOString(),
     total: leads.length,
     leads,
     seen_posts: seenPosts,
+    runs,
   };
-  fs.writeFileSync(jsonPath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
-  fs.writeFileSync(csvPath, serializeLeadsToCsv(leads), 'utf8');
-  return { jsonPath, csvPath, total: leads.length, seen_posts_count: seenPosts.length };
+  writeJsonAtomic(jsonPath, JSON.stringify(payload, null, 2) + '\n');
+
+  const skipCsv = Boolean(options.skipCsv) && fs.existsSync(csvPath);
+  const csvResult = skipCsv
+    ? { csvLocked: false, csvPath, pendingCsvPath: '', csvWarning: '' }
+    : writeCsvSafe(
+        csvPath,
+        pendingCsvPath,
+        serializeLeadsToCsv(leads),
+        options.csvWriter || fs.writeFileSync,
+      );
+
+  return {
+    jsonPath,
+    csvPath,
+    csvLocked: csvResult.csvLocked,
+    pendingCsvPath: csvResult.pendingCsvPath,
+    csvWarning: csvResult.csvWarning,
+    total: leads.length,
+    seen_posts_count: seenPosts.length,
+    runs_count: runs.length,
+  };
 }
 
 export function saveLeads(dataDir, leads) {
-  const { seenPosts } = loadStore(dataDir);
-  return saveStore(dataDir, leads, seenPosts);
+  const { seenPosts, runs } = loadStore(dataDir);
+  return saveStore(dataDir, leads, seenPosts, runs);
 }
 
 export function initLedger(dataDir) {
   const { dataDir: dir, reportsDir, jsonPath, csvPath } = getLedgerPaths(dataDir);
   fs.mkdirSync(dir, { recursive: true });
   fs.mkdirSync(reportsDir, { recursive: true });
-  const { leads, seenPosts } = loadStore(dir);
+  const { leads, seenPosts, runs } = loadStore(dir);
+  let csvLocked = false;
+  let pendingCsvPath = '';
+  let csvWarning = '';
   if (!fs.existsSync(jsonPath) || !fs.existsSync(csvPath)) {
-    saveStore(dir, leads, seenPosts);
+    const saved = saveStore(dir, leads, seenPosts, runs);
+    csvLocked = saved.csvLocked;
+    pendingCsvPath = saved.pendingCsvPath;
+    csvWarning = saved.csvWarning;
   }
   return {
     dataDir: dir,
@@ -573,6 +885,25 @@ export function initLedger(dataDir) {
     reportsDir,
     total: leads.length,
     seen_posts_count: seenPosts.length,
+    runs_count: runs.length,
+    csv_locked: csvLocked,
+    ...(pendingCsvPath ? { pending_csv_path: pendingCsvPath, csv_warning: csvWarning } : {}),
+  };
+}
+
+export function syncLedger(dataDir, options = {}) {
+  initLedger(dataDir);
+  const { leads, seenPosts, runs } = loadStore(dataDir);
+  const saved = saveStore(dataDir, leads, seenPosts, runs, options);
+  return {
+    synced: !saved.csvLocked,
+    total: saved.total,
+    seen_posts_count: saved.seen_posts_count,
+    runs_count: saved.runs_count,
+    json_path: saved.jsonPath,
+    csv_path: saved.csvPath,
+    csv_locked: saved.csvLocked,
+    ...(saved.pendingCsvPath ? { pending_csv_path: saved.pendingCsvPath, csv_warning: saved.csvWarning } : {}),
   };
 }
 
@@ -626,9 +957,9 @@ export function validateAndNormalizeLead(raw, defaults = {}) {
   const tierRaw = String(raw.tier || 'B').trim().toUpperCase();
   const tier = tierRaw === 'A' ? 'A' : 'B';
 
-  // Deterministic anti-poaching guardrail: never leave a public comment draft on competitor posts.
+  // Deterministic anti-poaching guardrail: never leave a public comment draft on non-owner posts.
   const publicReplyDraft = sourceType === 'competitor_comment'
-    ? COMPETITOR_NO_COMMENT_NOTE
+    ? COMMENT_POACH_GUARD_NOTE
     : String(raw.public_reply_draft || '').trim();
 
   const normalized = {
@@ -659,8 +990,9 @@ export function validateAndNormalizeLead(raw, defaults = {}) {
  * Multi-dimensional duplicate matcher within the same channel:
  * 1) Same dedup_key
  * 2) Same canonical author_url
- * 3) Same canonical post_url + normalized buyer_name
- * 4) Same specific (non-placeholder) buyer_name
+ * 3) If both carry DIFFERENT valid author_urls, never collide by name (prevents false positives on "momo" / same-name accounts!)
+ * 4) Same canonical post_url + normalized buyer_name (when at least one lacks author_url)
+ * 5) Same specific (non-placeholder, non-generic, >=2 meaningful chars) buyer_name (when at least one lacks author_url)
  */
 function findDuplicateMatch(existingLeads, candidate) {
   const candAuthor = isValidHttpUrl(candidate.author_url) ? canonicalizeUrl(candidate.author_url) : '';
@@ -677,6 +1009,10 @@ function findDuplicateMatch(existingLeads, candidate) {
     if (candAuthor && leadAuthor && candAuthor === leadAuthor) {
       return { matched: lead, reason: 'author_url' };
     }
+    if (candAuthor && leadAuthor && candAuthor !== leadAuthor) {
+      continue;
+    }
+
     const leadPost = isValidHttpUrl(lead.post_url) ? canonicalizeUrl(lead.post_url) : '';
     const leadName = normalizeName(lead.buyer_name);
     if (candPost && leadPost && candPost === leadPost && candName && candName === leadName) {
@@ -691,13 +1027,14 @@ function findDuplicateMatch(existingLeads, candidate) {
 
 export function appendLeads(dataDir, rawItems, defaults = {}) {
   initLedger(dataDir);
-  const { leads: existing, seenPosts } = loadStore(dataDir);
+  const { leads: existing, seenPosts, runs } = loadStore(dataDir);
 
   const items = Array.isArray(rawItems) ? rawItems : [rawItems];
   const added = [];
   const duplicates = [];
   const expired = [];
   const rejected = [];
+  const warnings = [];
 
   for (const raw of items) {
     if (!raw || typeof raw !== 'object') {
@@ -737,29 +1074,44 @@ export function appendLeads(dataDir, rawItems, defaults = {}) {
       continue;
     }
 
+    // Compare against recent same-channel leads + already added batch items for anti-homogenization lint.
+    const recentSameChannel = existing
+      .filter((l) => normalizeChannel(l.channel) === check.lead.channel)
+      .slice(-15);
+    const leadWarnings = lintLeadDrafts(check.lead, recentSameChannel);
+    if (leadWarnings.length > 0) {
+      warnings.push(...leadWarnings);
+    }
+
     existing.push(check.lead);
     added.push(check.lead);
   }
 
-  const saved = saveStore(dataDir, existing, seenPosts);
+  const saved = saveStore(dataDir, existing, seenPosts, runs, {
+    csvWriter: defaults.csvWriter,
+  });
   return {
     added_count: added.length,
     duplicate_count: duplicates.length,
     expired_count: expired.length,
     rejected_count: rejected.length,
+    warning_count: warnings.length,
     total_count: saved.total,
     added,
     duplicates,
     expired,
     rejected,
+    warnings,
     csv_path: saved.csvPath,
     json_path: saved.jsonPath,
+    csv_locked: saved.csvLocked,
+    ...(saved.pendingCsvPath ? { pending_csv_path: saved.pendingCsvPath, csv_warning: saved.csvWarning } : {}),
   };
 }
 
 export function markSeenPosts(dataDir, rawItems, defaults = {}) {
   initLedger(dataDir);
-  const { leads, seenPosts } = loadStore(dataDir);
+  const { leads, seenPosts, runs } = loadStore(dataDir);
   const items = Array.isArray(rawItems) ? rawItems : [rawItems];
 
   const existingSet = new Set(
@@ -785,7 +1137,7 @@ export function markSeenPosts(dataDir, rawItems, defaults = {}) {
     addedCount += 1;
   }
 
-  const saved = saveStore(dataDir, leads, seenPosts);
+  const saved = saveStore(dataDir, leads, seenPosts, runs, { skipCsv: true });
   return {
     added_count: addedCount,
     seen_posts_count: saved.seen_posts_count,
@@ -793,10 +1145,162 @@ export function markSeenPosts(dataDir, rawItems, defaults = {}) {
   };
 }
 
-export function getDedupKeys(dataDir) {
-  const { leads, seenPosts } = loadStore(dataDir);
+function normalizeKeywordEntry(entry) {
+  if (typeof entry === 'string') {
+    const term = entry.trim();
+    return term ? { term, scanned: null, added: null, noise_note: '' } : null;
+  }
+  if (!entry || typeof entry !== 'object') return null;
+  const term = String(entry.term || entry.keyword || '').trim();
+  if (!term) return null;
   return {
+    term,
+    scanned: Number.isFinite(Number(entry.scanned)) ? Number(entry.scanned) : null,
+    added: Number.isFinite(Number(entry.added)) ? Number(entry.added) : null,
+    noise_note: String(entry.noise_note || entry.note || '').trim(),
+  };
+}
+
+export function normalizeRunRecord(raw, defaults = {}) {
+  const channel = normalizeChannel(raw.channel || defaults.channel);
+  const date = String(raw.date || defaults.date || todayDateString()).trim();
+  const runId = String(raw.run_id || defaults.run_id || `${date}-${channel}`).trim();
+  const keywords = Array.isArray(raw.keywords)
+    ? raw.keywords.map(normalizeKeywordEntry).filter(Boolean)
+    : [];
+  const observations = Array.isArray(raw.observations)
+    ? raw.observations.map((s) => String(s || '').trim()).filter(Boolean)
+    : (raw.observation ? [String(raw.observation).trim()] : []);
+  const nextKeywords = Array.isArray(raw.next_keywords)
+    ? raw.next_keywords.map((s) => String(s || '').trim()).filter(Boolean)
+    : [];
+
+  const rawStats = raw.stats && typeof raw.stats === 'object' ? raw.stats : {};
+  const stats = {};
+  for (const [k, v] of Object.entries(rawStats)) {
+    if (Number.isFinite(Number(v))) {
+      stats[k] = Number(v);
+    }
+  }
+
+  return {
+    run_id: runId,
+    date,
+    channel,
+    browser_mode: String(raw.browser_mode || defaults.browser_mode || '').trim(),
+    keywords,
+    stats,
+    observations,
+    next_keywords: nextKeywords,
+    recorded_at: String(raw.recorded_at || new Date().toISOString()),
+  };
+}
+
+export function recordRun(dataDir, rawRun, defaults = {}) {
+  initLedger(dataDir);
+  const { leads, seenPosts, runs } = loadStore(dataDir);
+  const normalized = normalizeRunRecord(rawRun, defaults);
+  const existingIdx = runs.findIndex((r) => r.run_id === normalized.run_id);
+  if (existingIdx >= 0) {
+    runs[existingIdx] = normalized;
+  } else {
+    runs.push(normalized);
+  }
+  const saved = saveStore(dataDir, leads, seenPosts, runs, { skipCsv: true });
+  return {
+    run: normalized,
+    runs_count: saved.runs_count,
+    json_path: saved.jsonPath,
+  };
+}
+
+export function summarizeKeywordHistory(runs, channel = '') {
+  const targetChannel = channel ? normalizeChannel(channel) : '';
+  const filteredRuns = targetChannel
+    ? runs.filter((r) => normalizeChannel(r.channel) === targetChannel)
+    : runs;
+
+  const termMap = new Map();
+  for (const run of filteredRuns) {
+    const kws = Array.isArray(run.keywords) ? run.keywords : [];
+    for (const kw of kws) {
+      const term = String(kw.term || '').trim();
+      if (!term) continue;
+      const prev = termMap.get(term) || {
+        term,
+        uses: 0,
+        total_added: 0,
+        has_added_metric: false,
+        last_used: '',
+        noise_note: '',
+      };
+      prev.uses += 1;
+      if (kw.added !== null && kw.added !== undefined && Number.isFinite(Number(kw.added))) {
+        prev.total_added += Number(kw.added);
+        prev.has_added_metric = true;
+      }
+      if (run.date && run.date >= prev.last_used) {
+        prev.last_used = run.date;
+      }
+      if (kw.noise_note) {
+        prev.noise_note = kw.noise_note;
+      }
+      termMap.set(term, prev);
+    }
+  }
+
+  const allTerms = Array.from(termMap.values());
+  const effective = allTerms
+    .filter((t) => t.total_added > 0)
+    .sort((a, b) => (b.total_added !== a.total_added ? b.total_added - a.total_added : b.uses - a.uses))
+    .slice(0, 15)
+    .map(({ term, total_added, uses, last_used }) => ({ term, total_added, uses, last_used }));
+
+  const zeroYield = allTerms
+    .filter((t) => t.has_added_metric && t.total_added === 0)
+    .sort((a, b) => b.uses - a.uses)
+    .slice(0, 15)
+    .map(({ term, uses, last_used, noise_note }) => ({ term, uses, last_used, noise_note }));
+
+  const suggestedSet = new Set();
+  for (const run of filteredRuns.slice(-2).reverse()) {
+    for (const nk of run.next_keywords || []) {
+      if (nk && !termMap.has(nk)) suggestedSet.add(nk);
+    }
+  }
+
+  return {
+    effective_keywords: effective,
+    zero_yield_keywords: zeroYield,
+    suggested_next_keywords: Array.from(suggestedSet).slice(0, 12),
+  };
+}
+
+export function getDedupKeys(dataDir, options = {}) {
+  const { leads: allLeads, seenPosts: allSeenPosts, runs: allRuns } = loadStore(dataDir);
+  const channelFilter = options.channel ? normalizeChannel(options.channel) : '';
+  const seenLimit =
+    options.seenLimit !== undefined && options.seenLimit !== null
+      ? Number(options.seenLimit)
+      : DEFAULT_SEEN_LIMIT;
+
+  const leads = channelFilter
+    ? allLeads.filter((l) => normalizeChannel(l.channel) === channelFilter)
+    : allLeads;
+  const seenPosts = channelFilter
+    ? allSeenPosts.filter((s) => normalizeChannel(s.channel) === channelFilter)
+    : allSeenPosts;
+  const runs = channelFilter
+    ? allRuns.filter((r) => normalizeChannel(r.channel) === channelFilter)
+    : allRuns;
+
+  const uniqueSeenUrls = Array.from(new Set([...seenPosts].reverse().map((s) => s.canonical_url)));
+  const boundedSeenUrls = seenLimit > 0 ? uniqueSeenUrls.slice(0, seenLimit) : uniqueSeenUrls;
+
+  return {
+    channel: channelFilter || 'all',
     total: leads.length,
+    total_all_channels: allLeads.length,
     keys: leads.map((l) => l.dedup_key),
     buyer_names: Array.from(
       new Set(leads.map((l) => l.buyer_name).filter(isSpecificBuyerName)),
@@ -810,7 +1314,50 @@ export function getDedupKeys(dataDir) {
       ),
     ),
     seen_posts_count: seenPosts.length,
-    seen_post_urls: Array.from(new Set(seenPosts.map((s) => s.canonical_url))),
+    seen_posts_returned: boundedSeenUrls.length,
+    seen_post_urls: boundedSeenUrls,
+    runs_count: runs.length,
+    keyword_history: summarizeKeywordHistory(allRuns, channelFilter),
+  };
+}
+
+export function getLedgerStats(dataDir, options = {}) {
+  const { leads: allLeads, seenPosts, runs } = loadStore(dataDir);
+  const channelFilter = options.channel ? normalizeChannel(options.channel) : '';
+  const leads = channelFilter
+    ? allLeads.filter((l) => normalizeChannel(l.channel) === channelFilter)
+    : allLeads;
+
+  const byChannel = {};
+  const byTier = { A: 0, B: 0 };
+  const byStatus = {};
+  const bySourceType = { buyer_post: 0, competitor_comment: 0 };
+
+  for (const l of leads) {
+    const ch = normalizeChannel(l.channel);
+    byChannel[ch] = (byChannel[ch] || 0) + 1;
+    const tier = l.tier === 'A' ? 'A' : 'B';
+    byTier[tier] = (byTier[tier] || 0) + 1;
+    const st = String(l.status || '待联系').trim() || '待联系';
+    byStatus[st] = (byStatus[st] || 0) + 1;
+    const src = normalizeSourceType(l.source_type);
+    bySourceType[src] = (bySourceType[src] || 0) + 1;
+  }
+
+  return {
+    channel: channelFilter || 'all',
+    total_leads: leads.length,
+    by_channel: byChannel,
+    by_tier: byTier,
+    by_status: byStatus,
+    by_source_type: bySourceType,
+    seen_posts_count: channelFilter
+      ? seenPosts.filter((s) => normalizeChannel(s.channel) === channelFilter).length
+      : seenPosts.length,
+    runs_count: channelFilter
+      ? runs.filter((r) => normalizeChannel(r.channel) === channelFilter).length
+      : runs.length,
+    keyword_history: summarizeKeywordHistory(runs, channelFilter),
   };
 }
 
@@ -834,14 +1381,75 @@ function resolveUniqueReportPath(reportsDir, baseName) {
   }
 }
 
+function renderRunRecapSection(run) {
+  const lines = [];
+  const modeTag = run.browser_mode ? ` · ${run.browser_mode}` : '';
+  lines.push(`## 本轮巡航复盘（${run.date}${modeTag}）`);
+  lines.push('');
+
+  if (run.keywords && run.keywords.length > 0) {
+    const formattedKws = run.keywords.map((k) => {
+      const parts = [];
+      if (k.added !== null && k.added !== undefined) parts.push(`新增 ${k.added}`);
+      if (k.scanned !== null && k.scanned !== undefined) parts.push(`扫 ${k.scanned}`);
+      if (k.noise_note) parts.push(k.noise_note);
+      return parts.length > 0 ? `\`${k.term}\`（${parts.join('，')}）` : `\`${k.term}\``;
+    });
+    lines.push(`- **实际搜索词（${run.keywords.length} 组）**：${formattedKws.join('、')}`);
+  }
+
+  if (run.stats && Object.keys(run.stats).length > 0) {
+    const statLabels = {
+      scanned_posts: '扫描帖子',
+      scanned_comments: '读取评论',
+      added: '净增真买家',
+      filtered_competitor: '过滤同行/KOL',
+      filtered_cend: '过滤纯C端',
+      filtered_expired: '拦截超期',
+      skipped_duplicate: '跳过历史重复',
+      seen_marked: '新增老帖缓存',
+    };
+    const parts = Object.entries(run.stats).map(([k, v]) => `${statLabels[k] || k} ${v}`);
+    lines.push(`- **巡航漏斗**：${parts.join(' ｜ ')}`);
+  }
+
+  if (run.observations && run.observations.length > 0) {
+    lines.push('- **生态与筛选观察**：');
+    for (const obs of run.observations) {
+      lines.push(`  - ${obs}`);
+    }
+  }
+
+  if (run.next_keywords && run.next_keywords.length > 0) {
+    lines.push(`- **下轮建议扩展词**：${run.next_keywords.map((k) => `\`${k}\``).join('、')}`);
+  }
+
+  return lines;
+}
+
 export function generateReport(dataDir, options = {}) {
   const { reportsDir, csvPath } = getLedgerPaths(dataDir);
-  const { leads: allLeads, seenPosts } = loadStore(dataDir);
-  saveStore(dataDir, allLeads, seenPosts);
-
   const channel = options.channel ? normalizeChannel(options.channel) : '';
   const dateStr = options.date || todayDateString();
   const runId = options.runId || '';
+
+  let runSummary = null;
+  if (options.runSummary && typeof options.runSummary === 'object') {
+    runSummary = recordRun(dataDir, options.runSummary, {
+      channel: channel || undefined,
+      run_id: runId || undefined,
+      date: dateStr,
+    }).run;
+  }
+
+  const { leads: allLeads, seenPosts, runs } = loadStore(dataDir);
+  const saved = saveStore(dataDir, allLeads, seenPosts, runs, {
+    csvWriter: options.csvWriter,
+  });
+
+  if (!runSummary && runId) {
+    runSummary = runs.find((r) => r.run_id === runId) || null;
+  }
 
   let selected = allLeads.filter((l) => {
     if (runId) return l.run_id === runId;
@@ -860,13 +1468,20 @@ export function generateReport(dataDir, options = {}) {
   const channelTitle = channel ? getChannelLabel(channel) : '全渠道';
   const reportPath = resolveUniqueReportPath(reportsDir, `${dateStr}-${channelSlug}`);
 
+  const xhsTip =
+    channel === 'xiaohongshu'
+      ? '- **小红书链接提示**：若隔天打开原帖因 `xsec_token` 时效过期，请直接点「打开买家主页」快速定位该买家。'
+      : null;
+
   const lines = [
     `# 寻客清单 · ${dateStr} · ${channelTitle}`,
     '',
     `- **本次入库**：共 **${selected.length}** 条真买家（**A 级 ${tierACount} 条** / **B 级 ${tierBCount} 条**）`,
-    `- **累计总表**：\`${csvPath}\`（Excel / WPS 直接双击打开，已做 UTF-8 BOM、多维跨天去重与 90 天防过期拦截）`,
+    `- **累计总表**：\`${csvPath}\`（Excel / WPS 直接双击打开，已做 UTF-8 BOM、防同名误杀去重与 90 天防过期拦截）`,
     runId ? `- **批次 ID**：\`${runId}\`` : null,
-    '- **使用提醒**：请按「打开原帖/主页 → 复制话术微调 → 人工粘贴回车发送 → 回 `leads.csv` 更新状态」执行；同行帖下严禁留评，请只发 1 对 1 私信。',
+    `- **使用提醒**：请按「打开原帖/主页 → 复制话术微调 → 人工粘贴回车发送 → 回 \`leads.csv\` 更新状态」执行；${COMMENT_POACH_GUARD_NOTE}，仅发 1 对 1 私信。`,
+    xhsTip,
+    saved.csvLocked ? `- **⚠️ 表格占锁提醒**：${saved.csvWarning}` : null,
     '',
     '---',
     '',
@@ -874,6 +1489,7 @@ export function generateReport(dataDir, options = {}) {
 
   if (selected.length === 0) {
     lines.push('> 本次筛选条件下暂无新增入库线索。');
+    lines.push('');
   } else {
     selected.forEach((lead, idx) => {
       const regionTag = lead.region ? ` · ${lead.region}` : '';
@@ -898,7 +1514,7 @@ export function generateReport(dataDir, options = {}) {
         lines.push('```');
         lines.push('');
       } else {
-        lines.push(`> ℹ️ **评论区提醒**：${COMPETITOR_NO_COMMENT_NOTE}，请直接发下方 1 对 1 私信。`);
+        lines.push(`> ℹ️ **评论区提醒**：${COMMENT_POACH_GUARD_NOTE}，请直接发下方 1 对 1 私信。`);
         lines.push('');
       }
 
@@ -909,9 +1525,18 @@ export function generateReport(dataDir, options = {}) {
         lines.push('```');
         lines.push('');
       }
-      lines.push('---');
-      lines.push('');
+      if (idx < selected.length - 1) {
+        lines.push('---');
+        lines.push('');
+      }
     });
+  }
+
+  if (runSummary) {
+    lines.push('---');
+    lines.push('');
+    lines.push(...renderRunRecapSection(runSummary));
+    lines.push('');
   }
 
   fs.writeFileSync(reportPath, lines.join('\n'), 'utf8');
@@ -921,6 +1546,58 @@ export function generateReport(dataDir, options = {}) {
     count: selected.length,
     tier_a: tierACount,
     tier_b: tierBCount,
+    has_run_recap: Boolean(runSummary),
+    csv_locked: saved.csvLocked,
+    ...(saved.pendingCsvPath ? { pending_csv_path: saved.pendingCsvPath, csv_warning: saved.csvWarning } : {}),
+  };
+}
+
+export function getInputSchemas() {
+  return {
+    append_batch_example: [
+      {
+        channel: 'xiaohongshu',
+        tier: 'A',
+        signal_date: '2026-12-18',
+        region: '广东（海外请标：海外 · IP:新加坡）',
+        buyer_name: '真实买家昵称',
+        source_type: 'buyer_post | competitor_comment',
+        evidence_quote: '原文痛点/求购证据原句（评论截流短句请带《原帖标题》评论：前缀）',
+        angle: '简短切入建议',
+        public_reply_draft: '仅 buyer_post 填 20~45 字纯干货软回复；competitor_comment 留空自动填护栏提示',
+        dm_draft: '差异化 1 对 1 私信草稿（同批次错开句式，仅用白名单筹码）',
+        post_url: 'https://www.xiaohongshu.com/explore/<id>?xsec_token=...',
+        author_url: 'https://www.xiaohongshu.com/user/profile/<id>',
+        notes: '补充观察备注（可选）',
+        run_id: 'xhs-20261219-1',
+      },
+    ],
+    mark_seen_example: [
+      {
+        channel: 'xiaohongshu',
+        url: 'https://www.xiaohongshu.com/explore/<id>?xsec_token=...',
+        reason: 'competitor_ad | cend | expired | irrelevant',
+      },
+    ],
+    summary_file_example: {
+      run_id: 'xhs-20261219-1',
+      date: '2026-12-19',
+      channel: 'xiaohongshu',
+      browser_mode: 'Ego Lite',
+      keywords: [{ term: '小批量 彩盒 定制 求推荐', scanned: 30, added: 2, noise_note: '可选噪音说明' }],
+      stats: {
+        scanned_posts: 15,
+        scanned_comments: 120,
+        added: 4,
+        filtered_competitor: 8,
+        filtered_cend: 2,
+        filtered_expired: 1,
+        skipped_duplicate: 0,
+        seen_marked: 11,
+      },
+      observations: ['本轮生态与过滤观察'],
+      next_keywords: ['下轮建议扩展词1', '下轮建议扩展词2'],
+    },
   };
 }
 
@@ -945,15 +1622,37 @@ function parseCliArgs(argv) {
 
 function runCli() {
   const { command, opts } = parseCliArgs(process.argv.slice(2));
-  const dataDir = opts.dir ? String(opts.dir) : path.resolve(process.cwd(), 'lead-hunter-data');
+  const rootDir = opts.dir ? String(opts.dir) : path.resolve(process.cwd(), 'lead-hunter-data');
 
   try {
+    if (command === 'profiles') {
+      console.log(JSON.stringify(listProfiles(rootDir), null, 2));
+      return;
+    }
+    if (command === 'schema') {
+      console.log(JSON.stringify(getInputSchemas(), null, 2));
+      return;
+    }
+
+    const dataDir = resolveDataDir(rootDir, opts.profile ? String(opts.profile) : '');
+
     if (command === 'init') {
       console.log(JSON.stringify(initLedger(dataDir), null, 2));
       return;
     }
     if (command === 'keys') {
-      console.log(JSON.stringify(getDedupKeys(dataDir), null, 2));
+      const seenLimit =
+        opts['seen-limit'] !== undefined ? Number(opts['seen-limit']) : DEFAULT_SEEN_LIMIT;
+      console.log(
+        JSON.stringify(
+          getDedupKeys(dataDir, {
+            channel: opts.channel ? String(opts.channel) : '',
+            seenLimit: Number.isFinite(seenLimit) ? seenLimit : DEFAULT_SEEN_LIMIT,
+          }),
+          null,
+          2,
+        ),
+      );
       return;
     }
     if (command === 'append') {
@@ -994,13 +1693,50 @@ function runCli() {
       console.log(JSON.stringify(result, null, 2));
       return;
     }
+    if (command === 'record-run') {
+      let rawText = '';
+      if (opts.file) {
+        rawText = fs.readFileSync(String(opts.file), 'utf8');
+      } else if (opts.stdin) {
+        rawText = fs.readFileSync(0, 'utf8');
+      } else {
+        throw new Error('record-run 命令必须提供 --file <summary.json> 或 --stdin');
+      }
+      const parsed = JSON.parse(rawText);
+      const result = recordRun(dataDir, parsed, {
+        channel: opts.channel ? String(opts.channel) : undefined,
+        run_id: opts['run-id'] ? String(opts['run-id']) : undefined,
+        date: opts.date ? String(opts.date) : undefined,
+      });
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
     if (command === 'report') {
+      let runSummary = null;
+      if (opts['summary-file']) {
+        runSummary = JSON.parse(fs.readFileSync(String(opts['summary-file']), 'utf8'));
+      }
       const result = generateReport(dataDir, {
         channel: opts.channel ? String(opts.channel) : '',
         runId: opts['run-id'] ? String(opts['run-id']) : '',
         date: opts.date ? String(opts.date) : '',
+        runSummary,
       });
       console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    if (command === 'sync') {
+      console.log(JSON.stringify(syncLedger(dataDir), null, 2));
+      return;
+    }
+    if (command === 'stats') {
+      console.log(
+        JSON.stringify(
+          getLedgerStats(dataDir, { channel: opts.channel ? String(opts.channel) : '' }),
+          null,
+          2,
+        ),
+      );
       return;
     }
     if (command === 'invalid') {
@@ -1010,7 +1746,7 @@ function runCli() {
     }
 
     console.error(
-      '用法: node ledger.mjs <init|keys|append|mark-seen|report|invalid> --dir <dataDir> [--file <json>|--stdin|--url <url>] [--channel <name>] [--max-age-days 90] [--run-id <id>] [--date YYYY-MM-DD]',
+      '用法: node ledger.mjs <profiles|schema|init|keys|append|mark-seen|record-run|report|sync|stats|invalid> --dir <rootDir> [--profile <slug>] [--channel <name>] [--file <json>|--stdin|--url <url>] [--summary-file <json>] [--max-age-days 90] [--seen-limit 200] [--run-id <id>] [--date YYYY-MM-DD]',
     );
     process.exitCode = 1;
   } catch (err) {

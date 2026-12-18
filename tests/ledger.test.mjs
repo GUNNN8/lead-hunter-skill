@@ -7,19 +7,31 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
+  COMMENT_POACH_GUARD_NOTE,
   COMPETITOR_NO_COMMENT_NOTE,
   CSV_BOM,
   appendLeads,
   canonicalizeUrl,
   computeDedupKey,
+  computeTextSimilarity,
   generateReport,
   getDedupKeys,
   getInvalidLeads,
+  getInputSchemas,
+  getLedgerStats,
   initLedger,
+  isSpecificBuyerName,
+  lintLeadDrafts,
+  listProfiles,
   loadLeads,
+  loadStore,
   markSeenPosts,
   parseCsv,
   parseSignalDate,
+  recordRun,
+  resolveDataDir,
+  sanitizeProfileSlug,
+  syncLedger,
 } from '../skills/lead-hunter/scripts/ledger.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,9 +44,9 @@ function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'lead-hunter-test-'));
 }
 
-test('Skill bundle has valid SKILL.md frontmatter and all required references', () => {
+test('Skill bundle has valid SKILL.md v0.3 frontmatter and all required references & templates', () => {
   const skillMd = fs.readFileSync(path.join(SKILL_ROOT, 'SKILL.md'), 'utf8');
-  assert.match(skillMd, /^---\r?\n[\s\S]*?name:\s*lead-hunter[\s\S]*?description:/);
+  assert.match(skillMd, /^---\r?\n[\s\S]*?name:\s*lead-hunter[\s\S]*?version:\s*0\.3\.0/);
 
   const requiredFiles = [
     'SKILL.md',
@@ -43,6 +55,7 @@ test('Skill bundle has valid SKILL.md frontmatter and all required references', 
     'references/channels/xiaohongshu.md',
     'references/channels/facebook.md',
     'templates/profile-packaging.md',
+    'templates/profile-equipment.md',
     'scripts/ledger.mjs',
   ];
   for (const rel of requiredFiles) {
@@ -57,7 +70,15 @@ test('URL canonicalization strips volatile tracking params while keeping identit
   const xhs2 = canonicalizeUrl(
     'https://xiaohongshu.com/explore/6760abcd1234567890abcdef?xsec_token=BBB222&utm_source=copy',
   );
+  const xhs3 = canonicalizeUrl(
+    'https://www.xiaohongshu.com/search_result/6760abcd1234567890abcdef?xsec_token=CCC333&xsec_source=',
+  );
+  const xhs4 = canonicalizeUrl(
+    'https://www.xiaohongshu.com/discovery/item/6760abcd1234567890abcdef?xsec_token=DDD444',
+  );
   assert.equal(xhs1, xhs2);
+  assert.equal(xhs1, xhs3);
+  assert.equal(xhs1, xhs4);
   assert.equal(xhs1, 'xiaohongshu.com/explore/6760abcd1234567890abcdef');
 
   const fb1 = canonicalizeUrl(
@@ -82,7 +103,6 @@ test('parseSignalDate accurately parses ISO, Xiaohongshu Chinese, and Facebook E
   assert.equal(parseSignalDate('半年前', ref).ageDays, 180);
   assert.equal(parseSignalDate('11-18', ref).normalizedDate, '2026-11-18');
   assert.equal(parseSignalDate('11-18', ref).ageDays, 30);
-  // Future MM-DD rolls back to previous year
   assert.equal(parseSignalDate('12-25', ref).normalizedDate, '2025-12-25');
   assert.equal(parseSignalDate('3d', ref).ageDays, 3);
   assert.equal(parseSignalDate('2w', ref).ageDays, 14);
@@ -123,7 +143,7 @@ test('90-day freshness gate rejects expired posts/comments while allowing fresh 
           buyer_name: '爆款旧帖下的新评论买家',
           source_type: 'competitor_comment',
           signal_date: '5天前',
-          evidence_quote: '同问！我这个月要做 1000 个护肤彩盒求推荐厂',
+          evidence_quote: '《美妆彩盒避坑指南》评论：同问！我这个月要做 1000 个护肤彩盒求推荐厂',
           post_url: 'https://www.xiaohongshu.com/explore/6500aaaa1111222233334444?xsec_token=FRESH1',
           author_url: 'https://www.xiaohongshu.com/user/profile/5f1234567890abcdef123456',
         },
@@ -137,135 +157,389 @@ test('90-day freshness gate rejects expired posts/comments while allowing fresh 
     const leads = loadLeads(tmp);
     assert.equal(leads[0].buyer_name, '爆款旧帖下的新评论买家');
     assert.equal(leads[0].signal_date, '2026-12-13');
-    assert.equal(leads[0].public_reply_draft, COMPETITOR_NO_COMMENT_NOTE);
+    assert.equal(leads[0].public_reply_draft, COMMENT_POACH_GUARD_NOTE);
+    assert.equal(COMPETITOR_NO_COMMENT_NOTE, COMMENT_POACH_GUARD_NOTE);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Multi-dimensional dedup catches missing-to-present author_url, backfills author_url, and avoids placeholder collision', () => {
+test('Prevents false-positive dedup on momo, single-emoji handles, and distinct author_urls with identical names', () => {
+  assert.equal(isSpecificBuyerName('momo'), false);
+  assert.equal(isSpecificBuyerName('😴'), false);
+  assert.equal(isSpecificBuyerName('😀😀'), false);
+  assert.equal(isSpecificBuyerName('Anonymous member'), false);
+  assert.equal(isSpecificBuyerName('小红薯671B612C'), true);
+  assert.equal(isSpecificBuyerName('林小姐护肤品牌'), true);
+
   const tmp = makeTempDir();
   try {
-    // 1. First run captures buyer WITHOUT author_url
+    // 1. Two distinct accounts BOTH named "momo" or "😴" or same business name -> MUST NOT collide!
+    const distinctAccounts = appendLeads(tmp, [
+      {
+        channel: 'xiaohongshu',
+        buyer_name: 'momo',
+        evidence_quote: '想开新中式馒头店求商用和面机推荐',
+        post_url: 'https://www.xiaohongshu.com/explore/6b0000010000000000000001?xsec_token=A1',
+        author_url: 'https://www.xiaohongshu.com/user/profile/5a018f834eacab3dabe5cfc6',
+      },
+      {
+        channel: 'xiaohongshu',
+        buyer_name: 'momo',
+        evidence_quote: '打算在成都开面包房求商用烤箱品牌对比',
+        post_url: 'https://www.xiaohongshu.com/explore/6b0000010000000000000001?xsec_token=A1',
+        author_url: 'https://www.xiaohongshu.com/user/profile/5a018f834eacab3dabe59999',
+      },
+      {
+        channel: 'xiaohongshu',
+        buyer_name: '😴',
+        evidence_quote: '求购一整套烘焙店商用设备',
+        post_url: 'https://www.xiaohongshu.com/explore/6b0000020000000000000002?xsec_token=A2',
+        author_url: 'https://www.xiaohongshu.com/user/profile/65899d6e000000002200b154',
+      },
+      {
+        channel: 'xiaohongshu',
+        buyer_name: '😴',
+        evidence_quote: '私房转门店求推荐商用风炉',
+        post_url: 'https://www.xiaohongshu.com/explore/6b0000030000000000000003?xsec_token=A3',
+        author_url: 'https://www.xiaohongshu.com/user/profile/65899d6e0000000022009999',
+      },
+      {
+        channel: 'xiaohongshu',
+        buyer_name: '陈总烘焙店',
+        evidence_quote: '华南开分店要增补两台商用烤箱',
+        post_url: 'https://www.xiaohongshu.com/explore/6b0000040000000000000004?xsec_token=A4',
+        author_url: 'https://www.xiaohongshu.com/user/profile/658900000000000000000001',
+      },
+      {
+        channel: 'xiaohongshu',
+        buyer_name: '陈总烘焙店',
+        evidence_quote: '东北新店筹备求商用和面机推荐',
+        post_url: 'https://www.xiaohongshu.com/explore/6b0000050000000000000005?xsec_token=A5',
+        author_url: 'https://www.xiaohongshu.com/user/profile/658900000000000000000002',
+      },
+    ]);
+    assert.equal(distinctAccounts.added_count, 6);
+    assert.equal(distinctAccounts.duplicate_count, 0);
+
+    // 2. Two unnamed/generic "momo" or "Anonymous member" WITHOUT author_url on DIFFERENT posts -> MUST NOT collide!
+    const genericNoUrl = appendLeads(tmp, [
+      {
+        channel: 'xiaohongshu',
+        buyer_name: 'momo',
+        evidence_quote: '无主页链接的 momo 买家 1',
+        post_url: 'https://www.xiaohongshu.com/explore/6b0000060000000000000006?xsec_token=A6',
+      },
+      {
+        channel: 'xiaohongshu',
+        buyer_name: 'momo',
+        evidence_quote: '无主页链接的 momo 买家 2',
+        post_url: 'https://www.xiaohongshu.com/explore/6b0000070000000000000007?xsec_token=A7',
+      },
+      {
+        channel: 'facebook',
+        buyer_name: 'Anonymous member',
+        evidence_quote: 'Looking for custom rigid gift box supplier in Q1',
+        post_url: 'https://www.facebook.com/groups/100/posts/1001',
+      },
+      {
+        channel: 'facebook',
+        buyer_name: 'Anonymous member',
+        evidence_quote: 'Need 500 cosmetic boxes low MOQ for skincare launch',
+        post_url: 'https://www.facebook.com/groups/100/posts/1002',
+      },
+    ]);
+    assert.equal(genericNoUrl.added_count, 4);
+
+    // 3. Missing-to-present author_url backfill STILL works for specific buyer names
     const first = appendLeads(tmp, [
       {
-        channel: '小红书',
-        tier: 'A',
-        region: '海外 · IP:马来西亚',
+        channel: 'xiaohongshu',
         buyer_name: '林小姐护肤品牌',
-        source_type: 'buyer_post',
-        signal_date: '3天前',
         evidence_quote: '自创护肤第一批只要 800 个彩盒，求推荐能小批打样的纸盒厂',
         post_url: 'https://www.xiaohongshu.com/explore/6760abcd1234567890abcdef?xsec_token=VALID_TOKEN_123',
-        run_id: 'run-001',
       },
     ]);
     assert.equal(first.added_count, 1);
-    assert.equal(loadLeads(tmp)[0].author_url, '');
 
-    // 2. Second run sees the same buyer on a DIFFERENT post WITH author_url -> dedup + backfill!
     const second = appendLeads(tmp, [
       {
         channel: 'xiaohongshu',
-        tier: 'A',
         buyer_name: '林小姐护肤品牌',
-        source_type: 'buyer_post',
-        signal_date: '1天前',
         evidence_quote: '又发了一条求护肤礼盒印刷厂',
         post_url: 'https://www.xiaohongshu.com/explore/6760ffffffffffffffffffff?xsec_token=NEW_TOK',
         author_url: 'https://www.xiaohongshu.com/user/profile/5f112233445566778899aabb?xsec_token=AAA',
-        run_id: 'run-002',
       },
     ]);
     assert.equal(second.added_count, 0);
     assert.equal(second.duplicate_count, 1);
     assert.equal(second.duplicates[0].reason, 'buyer_name');
     assert.equal(second.duplicates[0].backfilled_author_url, true);
-    assert.match(loadLeads(tmp)[0].author_url, /5f112233445566778899aabb/);
 
-    // 3. Third run sees the SAME author_url even after buyer renamed their handle -> dedup by author_url!
+    // 4. Renamed buyer with same author_url -> caught by author_url
     const third = appendLeads(tmp, [
       {
         channel: 'xiaohongshu',
-        tier: 'A',
         buyer_name: '林小姐已改名新账号',
-        source_type: 'buyer_post',
-        signal_date: '今天',
         evidence_quote: '再发一条找保健品盒子打样',
         post_url: 'https://www.xiaohongshu.com/explore/6760eeee1111222233334444?xsec_token=TOK3',
         author_url: 'https://www.xiaohongshu.com/user/profile/5f112233445566778899aabb?xsec_token=BBB',
-        run_id: 'run-003',
       },
     ]);
     assert.equal(third.added_count, 0);
     assert.equal(third.duplicate_count, 1);
     assert.equal(third.duplicates[0].reason, 'author_url');
-
-    // 4. Two different unnamed buyers on different posts must NOT collide
-    const fourth = appendLeads(tmp, [
-      {
-        channel: 'xiaohongshu',
-        buyer_name: '未具名买家',
-        evidence_quote: '求小批量彩盒厂家推荐',
-        post_url: 'https://www.xiaohongshu.com/explore/676011110000111100001111?xsec_token=U1',
-      },
-      {
-        channel: 'xiaohongshu',
-        buyer_name: '未具名买家',
-        evidence_quote: '需要定制保健品礼盒 500 个',
-        post_url: 'https://www.xiaohongshu.com/explore/676022220000222200002222?xsec_token=U2',
-      },
-    ]);
-    assert.equal(fourth.added_count, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('seen_posts cache stores skipped competitor/expired URLs without duplicates and returns via keys CLI', () => {
+test('Excel/WPS CSV file lock (EBUSY) falls back to leads.pending.csv and sync recovers cleanly', () => {
   const tmp = makeTempDir();
   try {
-    const r1 = markSeenPosts(tmp, [
+    initLedger(tmp);
+    const busyWriter = () => {
+      const err = new Error('EBUSY: resource busy or locked');
+      err.code = 'EBUSY';
+      throw err;
+    };
+
+    const res = appendLeads(
+      tmp,
+      [
+        {
+          channel: 'xiaohongshu',
+          tier: 'A',
+          buyer_name: '锁表测试买家',
+          evidence_quote: '急找商用揉面机厂家打样看货',
+          post_url: 'https://www.xiaohongshu.com/explore/6b9999990000000000000001?xsec_token=LOCK1',
+          author_url: 'https://www.xiaohongshu.com/user/profile/6b9999990000000000000099',
+        },
+      ],
+      { csvWriter: busyWriter },
+    );
+
+    assert.equal(res.added_count, 1);
+    assert.equal(res.csv_locked, true);
+    assert.equal(fs.existsSync(res.pending_csv_path), true);
+    assert.match(res.csv_warning, /EBUSY/);
+    assert.equal(loadLeads(tmp).length, 1);
+
+    // Once user closes Excel, sync writes leads.csv and removes leads.pending.csv
+    const synced = syncLedger(tmp);
+    assert.equal(synced.synced, true);
+    assert.equal(synced.csv_locked, false);
+    assert.equal(fs.existsSync(res.pending_csv_path), false);
+    const csvRows = parseCsv(fs.readFileSync(synced.csv_path, 'utf8'));
+    assert.equal(csvRows.length, 2);
+    assert.equal(csvRows[1][6], '锁表测试买家');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Draft & context quality lint emits non-blocking warnings for banned words, spam templates, similarity, short evidence, and generic handles', () => {
+  const tmp = makeTempDir();
+  try {
+    const similarBase =
+      '你好呀，刷到你在问烘焙设备的事～我们是做了十几年的烘焙设备源头工厂，揉面机、烤箱都是自己生产的，方便的话可以来厂里现场看货试机，不着急定。';
+    const similarCopy =
+      '你好呀，刷到你在问商用烤箱的事～我们是做了十几年的烘焙设备源头工厂，揉面机、烤箱都是自己生产的，方便的话可以来厂里现场看货试机，不着急定。';
+    assert.ok(computeTextSimilarity(similarBase, similarCopy) >= 0.55);
+
+    const res = appendLeads(tmp, [
       {
         channel: 'xiaohongshu',
-        url: 'https://www.xiaohongshu.com/explore/6760deadbeef000011112222?xsec_token=TOK_A',
-        reason: 'competitor_ad',
+        buyer_name: 'momo',
+        source_type: 'buyer_post',
+        evidence_quote: '准备开烘焙店求推荐靠谱商用烤箱厂',
+        public_reply_draft: '我们源头厂家直供，加V发你报价！',
+        dm_draft: similarBase,
+        post_url: 'https://www.xiaohongshu.com/explore/6b7000010000000000000001?xsec_token=L1',
       },
       {
         channel: 'xiaohongshu',
-        url: 'https://www.xiaohongshu.com/explore/6760deadbeef000011112222?xsec_token=TOK_B',
-        reason: 'competitor_ad',
+        buyer_name: '评论截流短证据买家',
+        source_type: 'competitor_comment',
+        evidence_quote: '整个下来要多少钱？',
+        dm_draft: similarCopy,
+        post_url: 'https://www.xiaohongshu.com/explore/6b7000020000000000000002?xsec_token=L2',
+        author_url: 'https://www.xiaohongshu.com/user/profile/5f7000020000000000000002',
+      },
+      {
+        channel: 'facebook',
+        buyer_name: 'Indie Beauty Brand',
+        source_type: 'buyer_post',
+        evidence_quote: 'Launching organic skincare line and need 1000 custom rigid boxes',
+        dm_draft:
+          'Dear Sir/Madam, we are a leading manufacturer in China offering high quality, competitive price for custom boxes.',
+        post_url: 'https://www.facebook.com/groups/777/posts/888',
+        author_url: 'https://www.facebook.com/indie.beauty.brand',
       },
     ]);
-    assert.equal(r1.added_count, 1);
-    assert.equal(r1.seen_posts_count, 1);
 
-    // Also test via CLI mark-seen and keys
+    // All 3 valid leads are saved (warnings are non-blocking!)
+    assert.equal(res.added_count, 3);
+    const codes = new Set(res.warnings.map((w) => w.code));
+    assert.equal(codes.has('xhs_comment_banned_word'), true);
+    assert.equal(codes.has('generic_name_missing_author_url'), true);
+    assert.equal(codes.has('short_contextless_evidence'), true);
+    assert.equal(codes.has('dm_too_similar'), true);
+    assert.equal(codes.has('fb_spam_template'), true);
+
+    // Distinct well-crafted lead produces zero warnings
+    const cleanWarnings = lintLeadDrafts(
+      {
+        channel: 'xiaohongshu',
+        buyer_name: '杭州甜品工作室主理人',
+        source_type: 'competitor_comment',
+        evidence_quote: '《45㎡单人面包房设备搭配》评论：这套风炉和平炉加起来大概要配多大功率？',
+        dm_draft: '刚看到你在问45平工作室的用电和风炉搭配，单相电还是三相电差别挺大，方便的话按你主打品项帮你核一下清单。',
+        author_url: 'https://www.xiaohongshu.com/user/profile/5f7000090000000000000009',
+      },
+      loadLeads(tmp),
+    );
+    assert.equal(cleanWarnings.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Channel-filtered keys, bounded seen_posts, runs keyword history, and stats CLI', () => {
+  const tmp = makeTempDir();
+  try {
+    appendLeads(tmp, [
+      {
+        channel: 'xiaohongshu',
+        tier: 'A',
+        buyer_name: '小红书买家1',
+        evidence_quote: '开面包店筹备设备清单求商用和面机推荐',
+        post_url: 'https://www.xiaohongshu.com/explore/6b8000010000000000000001?xsec_token=X1',
+      },
+      {
+        channel: 'facebook',
+        tier: 'B',
+        buyer_name: 'FB Buyer 1',
+        evidence_quote: 'Need 1000 custom cosmetic tuck boxes low MOQ',
+        post_url: 'https://www.facebook.com/groups/1/posts/901',
+      },
+    ]);
+
+    markSeenPosts(tmp, [
+      { channel: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/6b8000020000000000000002?xsec_token=S1', reason: 'cend' },
+      { channel: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/6b8000030000000000000003?xsec_token=S2', reason: 'competitor' },
+      { channel: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/6b8000040000000000000004?xsec_token=S3', reason: 'expired' },
+      { channel: 'facebook', url: 'https://www.facebook.com/groups/1/posts/902?fbclid=xyz', reason: 'competitor' },
+    ]);
+
+    recordRun(tmp, {
+      run_id: '2026-12-18-xhs-01',
+      date: '2026-12-18',
+      channel: 'xiaohongshu',
+      browser_mode: 'ego-lite',
+      keywords: [
+        { term: '开烘焙店 设备清单', scanned: 25, added: 4 },
+        { term: '和面机 踩坑', scanned: 30, added: 0, noise_note: '90%家用厨师机' },
+      ],
+      stats: { scanned_posts: 37, scanned_comments: 371, added: 4 },
+      observations: ['评论截流占比达到一半'],
+      next_keywords: ['私房转门店 设备', '烘焙店 换烤箱'],
+    });
+
+    const xhsKeys = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [LEDGER_CLI, 'keys', '--dir', tmp, '--channel', 'xiaohongshu', '--seen-limit', '2'],
+        { encoding: 'utf8' },
+      ),
+    );
+    assert.equal(xhsKeys.channel, 'xiaohongshu');
+    assert.equal(xhsKeys.total, 1);
+    assert.equal(xhsKeys.total_all_channels, 2);
+    assert.equal(xhsKeys.seen_posts_count, 3);
+    assert.equal(xhsKeys.seen_posts_returned, 2);
+    assert.equal(xhsKeys.seen_post_urls.length, 2);
+    assert.equal(xhsKeys.seen_post_urls[0], 'xiaohongshu.com/explore/6b8000040000000000000004');
+    assert.equal(xhsKeys.keyword_history.effective_keywords[0].term, '开烘焙店 设备清单');
+    assert.equal(xhsKeys.keyword_history.zero_yield_keywords[0].term, '和面机 踩坑');
+    assert.ok(xhsKeys.keyword_history.suggested_next_keywords.includes('私房转门店 设备'));
+
+    const stats = JSON.parse(
+      execFileSync(process.execPath, [LEDGER_CLI, 'stats', '--dir', tmp], { encoding: 'utf8' }),
+    );
+    assert.equal(stats.total_leads, 2);
+    assert.equal(stats.by_channel.xiaohongshu, 1);
+    assert.equal(stats.by_channel.facebook, 1);
+    assert.equal(stats.runs_count, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Multi-profile isolation keeps default and named profiles separate and blocks path traversal', () => {
+  assert.throws(() => sanitizeProfileSlug('../escape'), /非法/);
+  assert.throws(() => sanitizeProfileSlug('a/b'), /非法/);
+  assert.equal(sanitizeProfileSlug('default'), '');
+  assert.equal(sanitizeProfileSlug('packaging'), 'packaging');
+  assert.equal(sanitizeProfileSlug('烘焙设备'), '烘焙设备');
+
+  const root = makeTempDir();
+  try {
+    // Default root profile (backward-compatible)
+    initLedger(root);
+    fs.writeFileSync(path.join(root, 'my-profile.md'), '# 我的业务画像（烘焙机器）\n', 'utf8');
+    appendLeads(root, [
+      {
+        channel: 'xiaohongshu',
+        buyer_name: '默认档案烘焙买家',
+        evidence_quote: '准备开面包店求商用烤箱推荐',
+        post_url: 'https://www.xiaohongshu.com/explore/6b6000010000000000000001?xsec_token=P1',
+      },
+    ]);
+
+    // Named profile via CLI --profile packaging
+    const pkgDir = resolveDataDir(root, 'packaging');
+    execFileSync(process.execPath, [LEDGER_CLI, 'init', '--dir', root, '--profile', 'packaging'], {
+      encoding: 'utf8',
+    });
+    fs.writeFileSync(path.join(pkgDir, 'my-profile.md'), '# 我的业务画像（纸质彩盒礼盒）\n', 'utf8');
+    const batchFile = path.join(root, 'pkg-batch.json');
+    fs.writeFileSync(
+      batchFile,
+      JSON.stringify([
+        {
+          channel: 'facebook',
+          buyer_name: 'Packaging Buyer',
+          evidence_quote: 'Need 1000 custom rigid cosmetic boxes',
+          post_url: 'https://www.facebook.com/groups/5/posts/55',
+        },
+      ]),
+      'utf8',
+    );
     execFileSync(
       process.execPath,
-      [
-        LEDGER_CLI,
-        'mark-seen',
-        '--dir',
-        tmp,
-        '--channel',
-        'facebook',
-        '--url',
-        'https://www.facebook.com/groups/99/posts/88/?fbclid=zzz',
-        '--reason',
-        'expired',
-      ],
+      [LEDGER_CLI, 'append', '--dir', root, '--profile', 'packaging', '--file', batchFile],
       { encoding: 'utf8' },
     );
 
-    const keys = JSON.parse(
-      execFileSync(process.execPath, [LEDGER_CLI, 'keys', '--dir', tmp], { encoding: 'utf8' }),
+    // Ensure complete isolation
+    assert.equal(loadLeads(root).length, 1);
+    assert.equal(loadLeads(pkgDir).length, 1);
+    assert.equal(loadLeads(root)[0].buyer_name, '默认档案烘焙买家');
+    assert.equal(loadLeads(pkgDir)[0].buyer_name, 'Packaging Buyer');
+
+    const listed = JSON.parse(
+      execFileSync(process.execPath, [LEDGER_CLI, 'profiles', '--dir', root], { encoding: 'utf8' }),
     );
-    assert.equal(keys.seen_posts_count, 2);
-    assert.ok(keys.seen_post_urls.includes('xiaohongshu.com/explore/6760deadbeef000011112222'));
-    assert.ok(keys.seen_post_urls.includes('facebook.com/groups/99/posts/88'));
+    assert.equal(listed.count, 2);
+    const defProfile = listed.profiles.find((p) => p.slug === 'default');
+    const pkgProfile = listed.profiles.find((p) => p.slug === 'packaging');
+    assert.equal(defProfile.total_leads, 1);
+    assert.match(defProfile.title, /烘焙机器/);
+    assert.equal(pkgProfile.total_leads, 1);
+    assert.match(pkgProfile.title, /纸质彩盒礼盒/);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -294,29 +568,45 @@ test('Rejects hallucinated leads missing evidence quote or valid direct URL', ()
   }
 });
 
-test('Preserves manual Excel/WPS edits to status and notes in leads.csv across subsequent appends', () => {
+test('Preserves manual Excel/WPS edits and smoothly upgrades schema_version 2 stores to v3', () => {
   const tmp = makeTempDir();
   try {
-    const first = appendLeads(tmp, [
-      {
-        channel: 'facebook',
-        tier: 'A',
-        signal_date: '2w',
-        buyer_name: 'Sarah Skincare',
-        source_type: 'buyer_post',
-        evidence_quote: 'Looking for low MOQ custom skincare box supplier for Q1 launch',
-        dm_draft: 'Hey Sarah, saw your post about skincare boxes.\nHappy to share photos!',
-        post_url: 'https://www.facebook.com/groups/111/posts/222',
-        author_url: 'https://www.facebook.com/sarah.skincare',
-        run_id: 'fb-1',
-      },
-    ]);
-    assert.equal(first.added_count, 1);
-
-    const rawCsv = fs.readFileSync(first.csv_path, 'utf8');
+    // Seed a legacy v2 leads.json without runs field
+    fs.writeFileSync(
+      path.join(tmp, 'leads.json'),
+      JSON.stringify({
+        schema_version: 2,
+        total: 1,
+        leads: [
+          {
+            dedup_key: 'facebook::author::facebook.com/sarah.skincare',
+            found_date: '2026-12-18',
+            signal_date: '2026-12-04',
+            channel: 'facebook',
+            tier: 'A',
+            region: 'US',
+            buyer_name: 'Sarah Skincare',
+            source_type: 'buyer_post',
+            evidence_quote: 'Looking for low MOQ custom skincare box supplier for Q1 launch',
+            angle: '',
+            public_reply_draft: '',
+            dm_draft: 'Hey Sarah, saw your post about skincare boxes.\nHappy to share photos!',
+            post_url: 'https://www.facebook.com/groups/111/posts/222',
+            author_url: 'https://www.facebook.com/sarah.skincare',
+            status: '待联系',
+            notes: '',
+            run_id: 'fb-1',
+          },
+        ],
+        seen_posts: [{ channel: 'facebook', canonical_url: 'facebook.com/groups/111/posts/999', reason: 'competitor', seen_at: '2026-12-18' }],
+      }),
+      'utf8',
+    );
+    const synced = syncLedger(tmp);
+    const rawCsv = fs.readFileSync(synced.csv_path, 'utf8');
     assert.equal(rawCsv.startsWith(CSV_BOM), true);
     const updatedCsv = rawCsv.replace(',待联系,,fb-1', ',无效,塑料瓶采购非纸盒,fb-1');
-    fs.writeFileSync(first.csv_path, updatedCsv, 'utf8');
+    fs.writeFileSync(synced.csv_path, updatedCsv, 'utf8');
 
     const second = appendLeads(tmp, [
       {
@@ -326,7 +616,7 @@ test('Preserves manual Excel/WPS edits to status and notes in leads.csv across s
         buyer_name: 'Tom Supplements',
         source_type: 'buyer_post',
         evidence_quote: 'Need 2000 custom rigid boxes for supplement gift set',
-        dm_draft: 'Hey Tom, saw your post about supplement gift boxes.',
+        dm_draft: 'Hi Tom, noticed your supplement gift box request — happy to share real rigid box photos.',
         post_url: 'https://www.facebook.com/groups/111/posts/333',
         author_url: 'https://www.facebook.com/tom.supplements',
         run_id: 'fb-2',
@@ -334,8 +624,10 @@ test('Preserves manual Excel/WPS edits to status and notes in leads.csv across s
     ]);
     assert.equal(second.added_count, 1);
 
-    const leads = loadLeads(tmp);
-    const sarah = leads.find((l) => l.buyer_name === 'Sarah Skincare');
+    const store = loadStore(tmp);
+    assert.equal(store.seenPosts.length, 1);
+    assert.deepEqual(store.runs, []);
+    const sarah = store.leads.find((l) => l.buyer_name === 'Sarah Skincare');
     assert.equal(sarah.status, '无效');
     assert.equal(sarah.notes, '塑料瓶采购非纸盒');
 
@@ -352,7 +644,7 @@ test('Preserves manual Excel/WPS edits to status and notes in leads.csv across s
   }
 });
 
-test('Generates sorted Markdown reports with signal_date without overwriting same-day reports via CLI', () => {
+test('Generates sorted Markdown reports with native run recap and clean separators via CLI', () => {
   const tmp = makeTempDir();
   try {
     initLedger(tmp);
@@ -366,8 +658,8 @@ test('Generates sorted Markdown reports with signal_date without overwriting sam
           signal_date: '2026-12-10',
           buyer_name: 'B级茶礼买家',
           source_type: 'competitor_comment',
-          evidence_quote: '求问做茶叶礼盒大概起订量多少',
-          dm_draft: '哈喽，看到你在问茶叶礼盒起订量，我们支持小批打样。',
+          evidence_quote: '《高端茶礼包装分享》评论：求问做茶叶礼盒大概起订量多少',
+          dm_draft: '哈喽，看到你在问茶叶礼盒起订量，我们支持小批打样，方便的话按你盒型发几张实拍参考。',
           post_url: 'https://www.xiaohongshu.com/explore/676011112222333344445555?xsec_token=T1',
           found_date: '2026-12-18',
           run_id: 'r1',
@@ -380,13 +672,29 @@ test('Generates sorted Markdown reports with signal_date without overwriting sam
           source_type: 'buyer_post',
           evidence_quote: '急找能做烫金UV护肤彩盒的厂，下周要打样',
           public_reply_draft: '烫金加UV建议先确认纸张克重和覆膜工艺，打样不容易起翘。',
-          dm_draft: '哈喽，刚看到你下周要打样护肤彩盒，我们在广州有海德堡UV印刷线可发实拍参考。',
+          dm_draft: '看到你下周要打样护肤彩盒，烫金和UV对纸张覆膜挺挑的，需要的话我可以先发几款同结构盒型实拍给你核对工艺。',
           post_url: 'https://www.xiaohongshu.com/explore/6760aaaa1111222233334444?xsec_token=T2',
           author_url: 'https://www.xiaohongshu.com/user/profile/5f0000111122223333445566',
           found_date: '2026-12-18',
           run_id: 'r1',
         },
       ]),
+      'utf8',
+    );
+
+    const summaryPath = path.join(tmp, 'summary.json');
+    fs.writeFileSync(
+      summaryPath,
+      JSON.stringify({
+        browser_mode: 'ego-lite',
+        keywords: [
+          { term: '护肤彩盒 打样 避坑', scanned: 20, added: 1 },
+          { term: '茶叶礼盒 起订量', scanned: 18, added: 1 },
+        ],
+        stats: { scanned_posts: 38, scanned_comments: 210, added: 2, seen_marked: 15 },
+        observations: ['评论截流贡献了 50% 线索'],
+        next_keywords: ['小批量 彩盒 推荐'],
+      }),
       'utf8',
     );
 
@@ -402,21 +710,45 @@ test('Generates sorted Markdown reports with signal_date without overwriting sam
     const rep1 = JSON.parse(
       execFileSync(
         process.execPath,
-        [LEDGER_CLI, 'report', '--dir', tmp, '--channel', 'xiaohongshu', '--run-id', 'r1', '--date', '2026-12-18'],
+        [
+          LEDGER_CLI,
+          'report',
+          '--dir',
+          tmp,
+          '--channel',
+          'xiaohongshu',
+          '--run-id',
+          'r1',
+          '--date',
+          '2026-12-18',
+          '--summary-file',
+          summaryPath,
+        ],
         { encoding: 'utf8' },
       ),
     );
     assert.equal(rep1.count, 2);
     assert.equal(rep1.tier_a, 1);
     assert.equal(rep1.tier_b, 1);
+    assert.equal(rep1.has_run_recap, true);
 
     const md = fs.readFileSync(rep1.report_path, 'utf8');
     const posA = md.indexOf('A级护肤品牌主');
     const posB = md.indexOf('B级茶礼买家');
     assert.ok(posA > 0 && posB > posA, 'A-tier leads should appear before B-tier leads');
     assert.match(md, /发布:2026-12-16/);
-    assert.match(md, /同行帖下勿留评/);
+    assert.match(md, /非本人主帖评论区勿留评/);
     assert.match(md, /xsec_token=T2/);
+    assert.match(md, /小红书链接提示/);
+    assert.match(md, /## 本轮巡航复盘（2026-12-18 · ego-lite）/);
+    assert.match(md, /护肤彩盒 打样 避坑/);
+    assert.match(md, /小批量 彩盒 推荐/);
+    assert.equal(/---\r?\n\r?\n---/.test(md), false, 'Should not emit duplicate horizontal rules');
+
+    // Run metadata persisted in leads.json for future keyword history
+    const keysAfter = getDedupKeys(tmp, { channel: 'xiaohongshu' });
+    assert.equal(keysAfter.runs_count, 1);
+    assert.equal(keysAfter.keyword_history.effective_keywords.length, 2);
 
     const rep2 = generateReport(tmp, { channel: 'xiaohongshu', runId: 'r1', date: '2026-12-18' });
     assert.notEqual(rep2.report_path, rep1.report_path);
@@ -428,6 +760,32 @@ test('Generates sorted Markdown reports with signal_date without overwriting sam
       buyer_name: 'Alice',
     });
     assert.equal(key, 'facebook::post::facebook.com/groups/1/posts/2::alice');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('schema CLI outputs complete input examples and keys stays strictly read-only without creating empty dirs', () => {
+  const schemaOut = JSON.parse(
+    execFileSync(process.execPath, [LEDGER_CLI, 'schema'], { encoding: 'utf8' }),
+  );
+  assert.deepEqual(schemaOut, getInputSchemas());
+  assert.equal(Array.isArray(schemaOut.append_batch_example), true);
+  assert.equal(Array.isArray(schemaOut.mark_seen_example), true);
+  assert.equal(typeof schemaOut.summary_file_example.stats, 'object');
+
+  const tmp = makeTempDir();
+  try {
+    const nonexistentProfileDir = resolveDataDir(tmp, 'never-initialized');
+    const keysOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [LEDGER_CLI, 'keys', '--dir', tmp, '--profile', 'never-initialized', '--channel', 'xiaohongshu'],
+        { encoding: 'utf8' },
+      ),
+    );
+    assert.equal(keysOut.total, 0);
+    assert.equal(fs.existsSync(nonexistentProfileDir), false, 'keys must not create empty profile dir');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

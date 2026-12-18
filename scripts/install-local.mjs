@@ -17,6 +17,11 @@ const SOURCE_SKILL_DIR = path.join(REPO_ROOT, 'skills', 'lead-hunter');
 const HOME = os.homedir();
 
 const TARGET_MAP = {
+  dsh: {
+    label: 'DeepSeek Harness (dsh)',
+    parentCheck: path.join(HOME, '.dsh'),
+    dest: path.join(HOME, '.dsh', 'skills', 'lead-hunter'),
+  },
   workbuddy: {
     label: 'WorkBuddy',
     parentCheck: path.join(HOME, '.workbuddy'),
@@ -69,7 +74,7 @@ if (!fs.existsSync(path.join(SOURCE_SKILL_DIR, 'SKILL.md'))) {
 
 const targets = parseTargets(process.argv.slice(2));
 if (targets.length === 0) {
-  console.log('[install-local] 未检测到已安装的宿主目录，可用 --targets workbuddy,antigravity,agents,claude 手动指定。');
+  console.log('[install-local] 未检测到已安装的宿主目录，可用 --targets dsh,workbuddy,antigravity,agents,claude 手动指定。');
   process.exit(0);
 }
 
