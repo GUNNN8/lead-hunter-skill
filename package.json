@@ -1,0 +1,16 @@
+{
+  "name": "lead-hunter-skill",
+  "version": "0.1.0",
+  "description": "Portable Agent-Native B2B lead-hunting skill (SKILL.md + zero-dependency dedup ledger) compatible with WorkBuddy, Antigravity, DeepSeek Harness, Claude Cowork/Code, and Cursor.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check:privacy": "node scripts/check-privacy.mjs",
+    "install:local": "node scripts/install-local.mjs",
+    "verify": "node --test tests/*.test.mjs && node scripts/check-privacy.mjs"
+  }
+}
