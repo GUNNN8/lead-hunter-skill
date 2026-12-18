@@ -1,4 +1,4 @@
-# Lead Hunter Skill — 产品与架构设计规格（v0.1）
+# Lead Hunter Skill — 产品与架构设计规格（v0.2）
 
 > **设计原则**：Doc-First、Agent-Native、零重型依赖、工具解耦、公私物理隔离、合规只读。
 
@@ -26,7 +26,7 @@ Skill 代码本体与用户私有数据**严格物理分离**：
 | 层次 | 目录位置 | 内容 | 是否进入公开仓库 |
 |---|---|---|---|
 | **Skill 程序本体** | `skills/lead-hunter/`（或宿主 `~/.workbuddy/skills/lead-hunter/`） | `SKILL.md`、`references/`、`templates/`、`scripts/ledger.mjs` | ✅ 100% 通用脱敏，可公开分发 |
-| **用户私有数据目录** | 独立目录（默认 `<cwd>/lead-hunter-data/`，或用户自定义目录如 `Desktop/找客户台账/`、`e:\lead-hunter-data\`） | `my-profile.md`（真实业务与筹码）、`leads.json`、`leads.csv`、`reports/*.md` | ❌ 严禁提交，升级 Skill 不丢失 |
+| **用户私有数据目录** | 固定全局优先目录（按 `用户显式指定 > ~/lead-hunter-data/ > 桌面/找客户台账/ > <cwd>/lead-hunter-data/` 解析，防止跨工作区散落多份台账） | `my-profile.md`（真实业务与筹码）、`leads.json`（含 `seen_posts` 缓存）、`leads.csv`、`reports/*.md` | ❌ 严禁提交，升级 Skill 不丢失 |
 
 - **隐私门禁**：`scripts/check-privacy.mjs` 扫描公开区是否存在常见密钥/Token、硬编码个人绝对路径、`my-profile.md` 误放、以及可选本地屏蔽词表（`.local-docs/privacy-blocklist.txt`）中的私密实体。
 
@@ -56,12 +56,13 @@ Skill 代码本体与用户私有数据**严格物理分离**：
 2. **省 Token 观察策略**：
    - 优先通过页面精简文本/可访问性树/轻量 DOM 评估获取列表卡片标题、真实链接（如小红书必须带 `xsec_token=`）、正文与前 20~30 条评论；
    - 仅在结构异常、怀疑存在弹窗遮挡或需要辨别图片关键信息时才截图。
-3. **双轨捕获与 3 条硬门槛鉴真**：
-   - 列表页跳过明显同行广告帖；
+3. **双轨捕获与 4 条硬门槛鉴真**：
+   - 列表页跳过明显同行广告帖与已在 `seen_posts` 缓存中标记过的老帖；小红书/Facebook 优先启用平台「最新 / 半年内 / Recent」时间筛选；
    - 进帖同时核查**发帖人**（买家求助/筹备）与**评论区**（高意向提问买家，屏蔽评论区同行抢单）；
-   - 入池 3 条硬门槛：① 原文明确求购/痛点证据原句；② 至少一个真实可直达链接（原帖 URL 或买家主页 URL）；③ 不命中同行黑名单且不在历史去重集中。
-4. **即时落盘 + 止损护栏**：
-   - 每命中 1~3 条真买家，立即按场景生成去硬广草稿并调用 `ledger.mjs append`（或直接写盘），防止中途中断丢数据；
+   - 入池 4 条硬门槛：① 原文明确求购/痛点证据原句；② 至少一个真实可直达链接（原帖 URL 或买家主页 URL）；③ **90 天（3 个月）时效门禁**——`buyer_post` 卡**发帖时间**，`competitor_comment` 卡**该条评论本身的发布时间**（允许从 1 年前的老爆款避坑帖里捞出最近 90 天内的新求购评论，但超期旧帖发帖人与超期旧评论一律拒收）；④ 不命中同行黑名单且不在多维历史去重集中。
+4. **即时落盘 + 已扫帖缓存 + 止损护栏**：
+   - 每命中 1~3 条真买家，立即按场景生成去硬广草稿并调用 `ledger.mjs append`（默认 `--max-age-days 90`）落盘；
+   - 对已确认属于同行广告、纯 C 端或全员超期的帖子，调用 `ledger.mjs mark-seen` 记入 `seen_posts` 缓存，下次搜到直接跳过不二次点开；
    - 满足任一条件即停止：**抓满目标条数** / **达到时长上限（默认 15~20 分钟）** / **连续 2 组词空跑或高频风控验证**。
 
 ### 阶段 3：收工交付与文档化跟进闭环
@@ -77,12 +78,19 @@ Skill 代码本体与用户私有数据**严格物理分离**：
 
 零外部依赖（仅用 `node:fs`、`node:path`、`node:url`），兼容 Node.js 18+。
 
-### 4.1 唯一键归一化（防撞单、防重复推）
-- **优先级 1**：`canonical(channel) + "::author::" + canonicalUrl(author_url)`（同一买家主页跨帖去重，防止同一人被推多次）；
-- **优先级 2**：若无主页链接，使用 `canonical(channel) + "::post::" + canonicalUrl(post_url) + "::" + normalizeName(buyer_name)`；
+### 4.1 多维联合去重与 90 天防过期硬门禁
+- **三道联合判重**（同渠道下命中任一条即判为重复，杜绝“第一次缺主页、第二次补上主页”漏网）：
+  1. `author_url` 归一化相同（跨帖识别同一买家）；
+  2. `post_url` 归一化相同 **且** `buyer_name` 归一化相同；
+  3. 非占位符的精确 `buyer_name` 相同（当 `buyer_name` 非 `未具名买家` 且长度 ≥ 2 时同平台精确匹配；若旧记录缺少 `author_url` 而新候选携带有效 `author_url`，顺手回填补全旧记录主页链接且不新建重复行）。
 - **URL 归一化规则**：
-  - 保留小红书 `/explore/<id>` 与 `/user/profile/<id>` 主路径，剥离易过期查询参数（如 `xsec_token`、`xsec_source`、`spm`、`utm_*`）**仅用于去重键计算**；**原始可访问带 `xsec_token=` 链接完整保留在展示字段 `post_url` 中**，确保用户点击原帖不会跳 `/404/sec_`！
+  - 保留小红书 `/explore/<id>` 与 `/user/profile/<id>` 主路径，剥离易过期查询参数（如 `xsec_token`、`xsec_source`、`spm`、`utm_*`）**仅用于去重键与已扫帖缓存计算**；**原始可访问带 `xsec_token=` 链接完整保留在展示字段 `post_url` 中**，确保用户点击原帖不会跳 `/404/sec_`！
   - 保留 Facebook 群组帖 `/groups/<gid>/posts/<pid>`、`/permalink/<pid>`、`story_fbid`、`id` 查询参数用于去重，剥离 `fbclid`、`__cft__*`、`__tn__` 等追踪参数。
+- **90 天（3 个月）代码级防过期拦截**：
+  - 线索新增 `signal_date`（CSV 列：`线索发布时间`），支持绝对日期（`2026-11-20`、`2025/08/01`、`10月12日`）及中英文相对时间（`刚刚`、`3天前`、`2周前`、`2个月前`、`1年前`、`5d`、`3w`、`4mo`、`1y`、`2 months ago`）；
+  - `append` 默认启用 `max_age_days = 90`（可通过 `--max-age-days <N>` 覆盖，传 `0` 关闭）；凡解析后距发现日超过阈值者直接在代码层拒收并记入 `expired` 统计。
+- **已扫帖缓存（`seen_posts`）**：
+  - 存放于 `leads.json` 的 `seen_posts` 数组，记录已检查并排除的同行帖、C 端帖或过期旧帖归一化 URL；`keys` 命令统一输出 `seen_post_urls`，让 Agent 下次巡航在搜索结果页直接跳过老帖。
 
 ### 4.2 数据保留规则（保护用户手工编辑）
 - `leads.csv` 是用户最常手改 `跟进状态` 与 `备注` 的文件；
@@ -90,8 +98,9 @@ Skill 代码本体与用户私有数据**严格物理分离**：
 
 ### 4.3 CLI 子命令
 - `node ledger.mjs init --dir <dataDir>`：初始化目录与空台账；
-- `node ledger.mjs keys --dir <dataDir>`：输出已有去重键及已抓 URL/买家摘要（JSON）；
-- `node ledger.mjs append --dir <dataDir> --file <batch.json>`（或 `--stdin`）：校验必填字段（原文证据 + 至少一个直达链接）、去重追加、回读保留 CSV 状态、重写 UTF-8 BOM `leads.csv` 并返回新增/跳过统计；
+- `node ledger.mjs keys --dir <dataDir>`：输出已有去重键、买家昵称、已抓 URL 与 `seen_post_urls`（JSON）；
+- `node ledger.mjs append --dir <dataDir> (--file <batch.json> | --stdin) [--max-age-days 90]`：校验必填字段、执行 90 天防过期拦截、三道多维去重与主页回填、回读保留 CSV 状态、重写 UTF-8 BOM `leads.csv` 并返回新增/重复/过期/拒收统计；
+- `node ledger.mjs mark-seen --dir <dataDir> --channel <ch> (--url <url> [--reason <text>] | --file <urls.json>)`：将已跳过/已排查的同行帖或过期老帖记入 `seen_posts` 缓存；
 - `node ledger.mjs report --dir <dataDir> --channel <xiaohongshu|facebook|...> [--run-id <id>] [--date YYYY-MM-DD]`：生成当次 `reports/YYYY-MM-DD-<channel>.md`（若有重名自动附加序号避免覆盖）；
 - `node ledger.mjs invalid --dir <dataDir>`：导出用户在 `leads.csv` 中标为 `无效` 的记录，供 Agent 复盘优化 `my-profile.md`。
 
