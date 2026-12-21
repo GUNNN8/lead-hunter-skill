@@ -10,6 +10,8 @@ import {
   COMMENT_POACH_GUARD_NOTE,
   COMPETITOR_NO_COMMENT_NOTE,
   CSV_BOM,
+  NON_POST_NO_COMMENT_NOTE,
+  TENDER_NO_COMMENT_NOTE,
   appendLeads,
   canonicalizeUrl,
   computeDedupKey,
@@ -22,12 +24,16 @@ import {
   initLedger,
   isSpecificBuyerName,
   lintLeadDrafts,
+  listChannels,
   listProfiles,
+  loadCustomChannels,
   loadLeads,
   loadStore,
   markSeenPosts,
+  normalizeChannel,
   parseCsv,
   parseSignalDate,
+  parseSimpleFrontmatter,
   recordRun,
   resolveDataDir,
   sanitizeProfileSlug,
@@ -44,9 +50,9 @@ function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'lead-hunter-test-'));
 }
 
-test('Skill bundle has valid SKILL.md v0.3 frontmatter and all required references & templates', () => {
+test('Skill bundle has valid SKILL.md v0.4 frontmatter and all required channel references & templates', () => {
   const skillMd = fs.readFileSync(path.join(SKILL_ROOT, 'SKILL.md'), 'utf8');
-  assert.match(skillMd, /^---\r?\n[\s\S]*?name:\s*lead-hunter[\s\S]*?version:\s*0\.3\.0/);
+  assert.match(skillMd, /^---\r?\n[\s\S]*?name:\s*lead-hunter[\s\S]*?version:\s*0\.4\.0/);
 
   const requiredFiles = [
     'SKILL.md',
@@ -54,6 +60,15 @@ test('Skill bundle has valid SKILL.md v0.3 frontmatter and all required referenc
     'references/outreach-rules.md',
     'references/channels/xiaohongshu.md',
     'references/channels/facebook.md',
+    'references/channels/reddit.md',
+    'references/channels/shopify-web.md',
+    'references/channels/tender.md',
+    'references/channels/douyin.md',
+    'references/channels/linkedin.md',
+    'references/channels/google-maps.md',
+    'references/channels/zhihu.md',
+    'references/channels/instagram-tiktok.md',
+    'references/channels/_custom-template.md',
     'templates/profile-packaging.md',
     'templates/profile-equipment.md',
     'scripts/ledger.mjs',
@@ -87,6 +102,37 @@ test('URL canonicalization strips volatile tracking params while keeping identit
   const fb2 = canonicalizeUrl('https://www.facebook.com/groups/12345/posts/98765');
   assert.equal(fb1, fb2);
   assert.equal(fb1, 'facebook.com/groups/12345/posts/98765');
+
+  // Reddit old/www/.json/slug and /u/ -> /user/
+  const rd1 = canonicalizeUrl('https://old.reddit.com/r/smallbusiness/comments/1abcde/looking_for_box_supplier/.json');
+  const rd2 = canonicalizeUrl('https://www.reddit.com/r/smallbusiness/comments/1abcde/?utm_source=share');
+  assert.equal(rd1, rd2);
+  assert.equal(rd1, 'reddit.com/r/smallbusiness/comments/1abcde');
+  assert.equal(canonicalizeUrl('https://old.reddit.com/u/SkincareFounder'), 'reddit.com/user/skincarefounder');
+
+  // Google Maps strips volatile @lat,lng,zoom viewport
+  const gm1 = canonicalizeUrl('https://www.google.com/maps/place/Bean+Roasters/@3.1390,101.6869,17z');
+  const gm2 = canonicalizeUrl('https://maps.google.com/maps/place/Bean+Roasters/@3.1400,101.6900,15z');
+  assert.equal(gm1, gm2);
+  assert.equal(gm1, 'google.com/maps/place/bean+roasters');
+
+  // Douyin keeps modal_id while stripping enter_from; LinkedIn/IG/Shopify strip tracking params
+  assert.equal(
+    canonicalizeUrl('https://www.douyin.com/search/abc?modal_id=74123456&enter_from=search_result&from_gid=1'),
+    'douyin.com/search/abc?modal_id=74123456',
+  );
+  assert.equal(
+    canonicalizeUrl('https://www.linkedin.com/in/jane-founder/?trk=public_profile&lipi=urn%3Ali&rcm=123'),
+    'linkedin.com/in/jane-founder',
+  );
+  assert.equal(
+    canonicalizeUrl('https://www.instagram.com/aurabotanical/?igsh=MzRlODBiNWFlZA=='),
+    'instagram.com/aurabotanical',
+  );
+  assert.equal(
+    canonicalizeUrl('https://aurabotanical.com/products/serum?srsltid=AfmBOo123&variant=9988'),
+    'aurabotanical.com/products/serum',
+  );
 });
 
 test('parseSignalDate accurately parses ISO, Xiaohongshu Chinese, and Facebook English dates', () => {
@@ -786,6 +832,183 @@ test('schema CLI outputs complete input examples and keys stays strictly read-on
     );
     assert.equal(keysOut.total, 0);
     assert.equal(fs.existsSync(nonexistentProfileDir), false, 'keys must not create empty profile dir');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Omni-channel aliases, 4 source_type guardrails (public_listing & tender_notice), Reddit/length lint, and custom channels', () => {
+  assert.equal(normalizeChannel('红迪'), 'reddit');
+  assert.equal(normalizeChannel('知乎'), 'zhihu');
+  assert.equal(normalizeChannel('谷歌地图'), 'google_maps');
+  assert.equal(normalizeChannel('ccgp'), 'tender');
+  assert.equal(normalizeChannel('ins'), 'instagram');
+  assert.equal(normalizeChannel('my_custom_forum'), 'my_custom_forum');
+
+  const tmp = makeTempDir();
+  try {
+    const longEnglishDm = Array.from({ length: 150 }, (_, i) => `word${i}`).join(' ');
+    const res = appendLeads(tmp, [
+      {
+        channel: 'shopify',
+        tier: 'A',
+        buyer_name: 'Aura Botanical',
+        source_type: 'public_listing',
+        evidence_quote: 'Independent organic skincare Shopify store selling 30ml serum gift sets; hello@aurabotanical.com',
+        public_reply_draft: 'should be overwritten',
+        dm_draft: longEnglishDm,
+        post_url: 'https://aurabotanical.com/pages/contact?srsltid=xyz',
+        author_url: 'https://aurabotanical.com',
+        run_id: 'omni-1',
+      },
+      {
+        channel: '招中标',
+        tier: 'A',
+        signal_date: '2026-12-10',
+        buyer_name: '某某食品礼品有限公司',
+        source_type: 'tender_notice',
+        evidence_quote: '【中标公告】2026年春节慰问礼盒采购项目｜中标额 68 万元｜含定制精品礼盒',
+        dm_draft: '您好，在公开中标公告看到贵司中标春节礼盒项目，我们是源头纸盒印刷厂，支持小批打样与批量供货。',
+        post_url: 'https://www.ccgp.gov.cn/cggg/dfgg/zbgg/202612/t20261210_99999.htm',
+        run_id: 'omni-1',
+      },
+      {
+        channel: 'reddit',
+        tier: 'A',
+        signal_date: '2026-12-15',
+        buyer_name: 'SkincareFounder',
+        source_type: 'buyer_post',
+        evidence_quote: 'Looking for low MOQ custom rigid skincare box supplier (500 units first batch)',
+        public_reply_draft: 'We are a direct manufacturer, DM me for quotes!',
+        dm_draft: 'Hey SkincareFounder, saw your r/shopify post on rigid box MOQs — happy to share real finish photos.',
+        post_url: 'https://www.reddit.com/r/shopify/comments/1abcde/looking_for_rigid_box/',
+        author_url: 'https://www.reddit.com/user/SkincareFounder',
+        run_id: 'omni-1',
+      },
+    ], { found_date: '2026-12-19' });
+
+    assert.equal(res.added_count, 3);
+    const codes = new Set(res.warnings.map((w) => w.code));
+    assert.equal(codes.has('reddit_self_promo_comment'), true);
+    assert.equal(codes.has('cold_email_too_long'), true);
+
+    const leads = loadLeads(tmp);
+    const shopifyLead = leads.find((l) => l.channel === 'shopify');
+    const tenderLead = leads.find((l) => l.channel === 'tender');
+    assert.equal(shopifyLead.public_reply_draft, NON_POST_NO_COMMENT_NOTE);
+    assert.equal(tenderLead.public_reply_draft, TENDER_NO_COMMENT_NOTE);
+
+    const stats = getLedgerStats(tmp);
+    assert.equal(stats.by_source_type.public_listing, 1);
+    assert.equal(stats.by_source_type.tender_notice, 1);
+    assert.equal(stats.by_source_type.buyer_post, 1);
+
+    const rep = generateReport(tmp, { runId: 'omni-1', date: '2026-12-19' });
+    const md = fs.readFileSync(rep.report_path, 'utf8');
+    assert.match(md, /\*\*冷邮件 \/ 主动建联破冰草稿：\*\*/);
+    assert.match(md, /\*\*招中标电联 \/ 商务对接破冰草稿：\*\*/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Custom channel cards drive Chinese labels, alias resolution, default source_type, strip_query_params dedup, and channels CLI', () => {
+  const parsedFm = parseSimpleFrontmatter(`---
+channel: canton_fair
+label: "广交会展商名录"
+aliases:
+  - 广交会
+  - 展商名录
+mode: mode1_public
+default_source_type: public_listing
+strip_query_params: [page, trace_id, from_list]
+---
+# 广交会展商名录
+`);
+  assert.equal(parsedFm.channel, 'canton_fair');
+  assert.equal(parsedFm.label, '广交会展商名录');
+  assert.deepEqual(parsedFm.aliases, ['广交会', '展商名录']);
+  assert.deepEqual(parsedFm.strip_query_params, ['page', 'trace_id', 'from_list']);
+
+  const tmp = makeTempDir();
+  try {
+    const customDir = path.join(tmp, 'custom-channels');
+    fs.mkdirSync(customDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(customDir, 'canton_fair.md'),
+      `---
+channel: canton_fair
+label: 广交会展商名录
+aliases: [广交会, 展商名录]
+mode: mode1_public
+default_source_type: public_listing
+strip_query_params: [page, trace_id, from_list]
+---
+# 广交会展商名录
+`,
+      'utf8',
+    );
+    // Underscore-prefixed template files must be ignored
+    fs.writeFileSync(path.join(customDir, '_draft.md'), '---\nchannel: ignored\n---\n', 'utf8');
+
+    const registry = loadCustomChannels(tmp);
+    assert.equal(registry.list.length, 1);
+    assert.equal(normalizeChannel('广交会', registry), 'canton_fair');
+
+    const channelsCli = JSON.parse(
+      execFileSync(process.execPath, [LEDGER_CLI, 'channels', '--dir', tmp], { encoding: 'utf8' }),
+    );
+    assert.deepEqual(channelsCli, listChannels(tmp));
+    assert.equal(channelsCli.custom_count, 1);
+    assert.equal(channelsCli.custom_channels[0].label, '广交会展商名录');
+
+    // Append using Chinese alias, omitting source_type, and testing custom strip_query_params dedup
+    const res = appendLeads(tmp, [
+      {
+        channel: '广交会',
+        tier: 'A',
+        buyer_name: 'Nova Skincare Pty Ltd',
+        evidence_quote: 'Exhibitor booth B12 looking for rigid cosmetic gift box packaging supplier',
+        dm_draft: 'Hi Nova Skincare team, noticed your booth listing — happy to share matte rigid box samples.',
+        post_url: 'https://exhibitors.example.com/booth/8842?page=1&trace_id=aaa&from_list=beauty',
+        run_id: 'cf-1',
+      },
+      {
+        channel: '展商名录',
+        tier: 'A',
+        buyer_name: 'Nova Skincare Pty Ltd',
+        evidence_quote: 'Duplicate exhibitor on page 3 with different trace_id',
+        dm_draft: 'Duplicate entry',
+        post_url: 'https://exhibitors.example.com/booth/8842?page=3&trace_id=bbb&from_list=home',
+        run_id: 'cf-1',
+      },
+    ]);
+
+    assert.equal(res.added_count, 1);
+    assert.equal(res.duplicate_count, 1);
+    const savedLead = loadLeads(tmp)[0];
+    assert.equal(savedLead.channel, 'canton_fair');
+    assert.equal(savedLead.source_type, 'public_listing');
+    assert.equal(savedLead.public_reply_draft, NON_POST_NO_COMMENT_NOTE);
+
+    // CSV shows custom Chinese label
+    const csvRows = parseCsv(fs.readFileSync(res.csv_path, 'utf8'));
+    const channelIdx = csvRows[0].indexOf('渠道');
+    assert.equal(csvRows[1][channelIdx], '广交会展商名录');
+
+    // mark-seen also honors strip_query_params
+    const seenRes = markSeenPosts(tmp, [
+      { channel: '广交会', url: 'https://exhibitors.example.com/booth/9001?page=1&trace_id=t1', reason: 'competitor' },
+      { channel: 'canton_fair', url: 'https://exhibitors.example.com/booth/9001?page=5&trace_id=t2', reason: 'competitor' },
+    ]);
+    assert.equal(seenRes.added_count, 1);
+
+    // Report resolves Chinese alias and renders custom label & cold-email heading
+    const rep = generateReport(tmp, { channel: '广交会', runId: 'cf-1', date: '2026-12-19' });
+    assert.equal(rep.count, 1);
+    const md = fs.readFileSync(rep.report_path, 'utf8');
+    assert.match(md, /# 寻客清单 · 2026-12-19 · 广交会展商名录/);
+    assert.match(md, /\*\*冷邮件 \/ 主动建联破冰草稿：\*\*/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

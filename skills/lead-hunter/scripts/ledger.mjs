@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * Lead Hunter — Zero-dependency local deduplication ledger, quality lint & exporter (v0.3)
+ * Lead Hunter — Zero-dependency local deduplication ledger, quality lint & exporter (v0.4)
  * Compatible with Node.js >= 18 (pure ESM, no third-party packages).
  *
  * Subcommands (all support --dir <rootDir> [--profile <slug>]):
  *   profiles   --dir <rootDir>
+ *   channels   --dir <rootDir> [--profile <slug>]
  *   schema
  *   init       --dir <rootDir> [--profile <slug>]
  *   keys       --dir <rootDir> [--profile <slug>] [--channel <ch>] [--seen-limit 200]
@@ -25,8 +26,11 @@ export const CSV_BOM = '\uFEFF';
 export const DEFAULT_MAX_AGE_DAYS = 90;
 export const DEFAULT_SEEN_LIMIT = 200;
 export const DM_SIMILARITY_THRESHOLD = 0.55;
+export const ENGLISH_DM_MAX_WORDS = 140;
 export const COMMENT_POACH_GUARD_NOTE = '非本人主帖评论区勿留评';
 export const COMPETITOR_NO_COMMENT_NOTE = COMMENT_POACH_GUARD_NOTE;
+export const NON_POST_NO_COMMENT_NOTE = '非帖文渠道无需评论';
+export const TENDER_NO_COMMENT_NOTE = '招中标公告无需评论';
 
 export const CSV_HEADERS = [
   '唯一键',
@@ -65,6 +69,28 @@ const TRACKING_QUERY_PARAMS = new Set([
   'apptime',
   'share_id',
   '__tn__',
+  'enter_from',
+  'from_gid',
+  'is_from_webapp',
+  'sender_device',
+  'igsh',
+  'igshid',
+  'trk',
+  'trkinfo',
+  'lipi',
+  'lici',
+  'miniprofileurn',
+  'originalsubdomain',
+  'rcm',
+  'srsltid',
+  'gclid',
+  'variant',
+  'hb_pro',
+  'write',
+  'share_medium',
+  'share_token',
+  'context',
+  'lang',
 ]);
 
 const PLACEHOLDER_BUYER_NAMES = new Set([
@@ -103,40 +129,82 @@ const FB_SPAM_TEMPLATE_PATTERNS = [
   { label: '中式硬广套话', regex: /(leading\s+manufacturer\s+in\s+china|high\s+quality[,\s]+competitive\s+price|whatsapp\s+me\s+for\s+best\s+rate|100%\s+customizable|free\s+shipping\s+worldwide)/i },
 ];
 
+const REDDIT_SELF_PROMO_PATTERNS = [
+  {
+    label: 'Reddit 社区禁投自推词',
+    regex: /(\bdm\s+me\b|\bpm\s+me\b|check\s+my\s+profile|we\s+are\s+a\s+(?:direct\s+)?manufacturer|our\s+factory|whatsapp|contact\s+us\s+at)/i,
+  },
+];
+
 const CHANNEL_ALIASES = {
   xhs: 'xiaohongshu',
   小红书: 'xiaohongshu',
   xiaohongshu: 'xiaohongshu',
   fb: 'facebook',
   facebook: 'facebook',
+  reddit: 'reddit',
+  红迪: 'reddit',
   linkedin: 'linkedin',
   领英: 'linkedin',
   shopify: 'shopify',
   独立站: 'shopify',
+  海外独立站: 'shopify',
   website: 'website',
   官网: 'website',
+  品牌官网: 'website',
   douyin: 'douyin',
   抖音: 'douyin',
+  zhihu: 'zhihu',
+  知乎: 'zhihu',
   '1688': '1688',
   tiktok: 'tiktok',
+  tt: 'tiktok',
   instagram: 'instagram',
   ig: 'instagram',
+  ins: 'instagram',
+  google_maps: 'google_maps',
+  googlemaps: 'google_maps',
+  gmaps: 'google_maps',
+  谷歌地图: 'google_maps',
   tender: 'tender',
+  ccgp: 'tender',
   中标公告: 'tender',
+  招标公告: 'tender',
+  招中标: 'tender',
+  招投标: 'tender',
+  政采: 'tender',
 };
 
 const CHANNEL_LABELS = {
   xiaohongshu: '小红书',
   facebook: 'Facebook',
+  reddit: 'Reddit',
   linkedin: 'LinkedIn',
   shopify: '海外独立站',
   website: '品牌官网',
   douyin: '抖音',
+  zhihu: '知乎',
   '1688': '1688',
   tiktok: 'TikTok',
   instagram: 'Instagram',
-  tender: '中标公告',
+  google_maps: 'Google Maps',
+  tender: '招中标公告',
 };
+
+export const BUILTIN_CHANNELS = [
+  { channel: 'xiaohongshu', label: '小红书', mode: 'mode3_browser', guide_file: 'references/channels/xiaohongshu.md', default_source_type: 'buyer_post' },
+  { channel: 'facebook', label: 'Facebook', mode: 'mode3_browser', guide_file: 'references/channels/facebook.md', default_source_type: 'buyer_post' },
+  { channel: 'reddit', label: 'Reddit', mode: 'mode1_public', guide_file: 'references/channels/reddit.md', default_source_type: 'buyer_post' },
+  { channel: 'shopify', label: '海外独立站', mode: 'mode2_serp', guide_file: 'references/channels/shopify-web.md', default_source_type: 'public_listing' },
+  { channel: 'website', label: '品牌官网', mode: 'mode2_serp', guide_file: 'references/channels/shopify-web.md', default_source_type: 'public_listing' },
+  { channel: 'tender', label: '招中标公告', mode: 'mode1_public', guide_file: 'references/channels/tender.md', default_source_type: 'tender_notice' },
+  { channel: 'douyin', label: '抖音', mode: 'mode3_browser', guide_file: 'references/channels/douyin.md', default_source_type: 'competitor_comment' },
+  { channel: 'linkedin', label: 'LinkedIn', mode: 'mode2_serp', guide_file: 'references/channels/linkedin.md', default_source_type: 'public_listing' },
+  { channel: 'google_maps', label: 'Google Maps', mode: 'mode4_maps', guide_file: 'references/channels/google-maps.md', default_source_type: 'public_listing' },
+  { channel: 'zhihu', label: '知乎', mode: 'mode2_serp', guide_file: 'references/channels/zhihu.md', default_source_type: 'buyer_post' },
+  { channel: 'instagram', label: 'Instagram', mode: 'mode3_browser', guide_file: 'references/channels/instagram-tiktok.md', default_source_type: 'public_listing' },
+  { channel: 'tiktok', label: 'TikTok', mode: 'mode3_browser', guide_file: 'references/channels/instagram-tiktok.md', default_source_type: 'public_listing' },
+];
 
 const EN_MONTHS = {
   jan: 1,
@@ -259,15 +327,160 @@ export function listProfiles(baseDir) {
   };
 }
 
-export function normalizeChannel(input) {
+export function parseSimpleFrontmatter(markdownText) {
+  const text = String(markdownText || '');
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!match) return {};
+
+  const result = {};
+  const lines = match[1].split(/\r?\n/);
+  let currentArrayKey = '';
+
+  const unquote = (val) => {
+    const s = String(val || '').trim();
+    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+      return s.slice(1, -1).trim();
+    }
+    return s;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (currentArrayKey && trimmed.startsWith('- ')) {
+      const item = unquote(trimmed.slice(2));
+      if (item) result[currentArrayKey].push(item);
+      continue;
+    }
+
+    currentArrayKey = '';
+    const kv = trimmed.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[1].trim().toLowerCase();
+    const rawVal = kv[2].trim();
+
+    if (!rawVal) {
+      result[key] = [];
+      currentArrayKey = key;
+    } else if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
+      const inner = rawVal.slice(1, -1).trim();
+      result[key] = inner
+        ? inner.split(',').map((s) => unquote(s)).filter(Boolean)
+        : [];
+    } else {
+      result[key] = unquote(rawVal);
+    }
+  }
+  return result;
+}
+
+export function loadCustomChannels(dataDir) {
+  const empty = { list: [], bySlug: new Map(), aliasMap: new Map() };
+  if (!dataDir) return empty;
+  const customDir = path.join(path.resolve(dataDir), 'custom-channels');
+  if (!fs.existsSync(customDir)) return empty;
+
+  const list = [];
+  const bySlug = new Map();
+  const aliasMap = new Map();
+
+  let entries = [];
+  try {
+    entries = fs.readdirSync(customDir, { withFileTypes: true });
+  } catch {
+    return empty;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.md') || entry.name.startsWith('_')) continue;
+    const filePath = path.join(customDir, entry.name);
+    let content = '';
+    try {
+      content = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    const fm = parseSimpleFrontmatter(content);
+    const fallbackSlug = entry.name.replace(/\.md$/i, '');
+    const channelSlug = normalizeChannel(fm.channel || fallbackSlug);
+    const headingLine = content
+      .replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
+      .split(/\r?\n/)
+      .find((l) => l.trim().startsWith('#'));
+    const fallbackLabel = headingLine ? headingLine.replace(/^#+\s*/, '').trim() : channelSlug;
+
+    const stripParams = Array.isArray(fm.strip_query_params)
+      ? fm.strip_query_params.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+      : (typeof fm.strip_query_params === 'string' && fm.strip_query_params
+          ? fm.strip_query_params.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+          : []);
+
+    const aliases = Array.isArray(fm.aliases)
+      ? fm.aliases.map((s) => String(s).trim()).filter(Boolean)
+      : (typeof fm.aliases === 'string' && fm.aliases
+          ? fm.aliases.split(',').map((s) => s.trim()).filter(Boolean)
+          : []);
+
+    const rawDefaultSrc = typeof fm.default_source_type === 'string' ? fm.default_source_type.trim() : '';
+    const defaultSourceType = rawDefaultSrc ? normalizeSourceType(rawDefaultSrc) : '';
+
+    const config = {
+      channel: channelSlug,
+      label: typeof fm.label === 'string' && fm.label ? fm.label : fallbackLabel,
+      mode: typeof fm.mode === 'string' && fm.mode ? fm.mode : 'custom',
+      default_source_type: defaultSourceType,
+      strip_query_params: Array.from(new Set(stripParams)),
+      aliases,
+      file_path: filePath,
+    };
+
+    list.push(config);
+    bySlug.set(channelSlug, config);
+    aliasMap.set(channelSlug.toLowerCase(), channelSlug);
+    if (config.label) aliasMap.set(config.label.toLowerCase(), channelSlug);
+    for (const alias of aliases) {
+      aliasMap.set(alias.toLowerCase(), channelSlug);
+    }
+  }
+
+  return { list, bySlug, aliasMap };
+}
+
+export function listChannels(dataDir) {
+  const resolved = path.resolve(dataDir);
+  const custom = loadCustomChannels(resolved);
+  return {
+    data_dir: resolved,
+    custom_channels_dir: path.join(resolved, 'custom-channels'),
+    builtin_count: BUILTIN_CHANNELS.length,
+    custom_count: custom.list.length,
+    builtin_channels: BUILTIN_CHANNELS,
+    custom_channels: custom.list,
+  };
+}
+
+export function normalizeChannel(input, customRegistry = null) {
   const raw = String(input || '').trim().toLowerCase();
   if (!raw) return 'other';
+  if (customRegistry?.aliasMap?.has(raw)) {
+    return customRegistry.aliasMap.get(raw);
+  }
   return CHANNEL_ALIASES[raw] || raw.replace(/[^a-z0-9_-]/g, '_') || 'other';
 }
 
-export function getChannelLabel(channel) {
-  const norm = normalizeChannel(channel);
+export function getChannelLabel(channel, customRegistry = null) {
+  const norm = normalizeChannel(channel, customRegistry);
+  if (customRegistry?.bySlug?.has(norm)) {
+    return customRegistry.bySlug.get(norm).label || norm;
+  }
   return CHANNEL_LABELS[norm] || norm;
+}
+
+function getChannelStripParams(channel, customRegistry = null) {
+  const norm = normalizeChannel(channel, customRegistry);
+  return customRegistry?.bySlug?.get(norm)?.strip_query_params || [];
 }
 
 export function isValidHttpUrl(input) {
@@ -281,17 +494,45 @@ export function isValidHttpUrl(input) {
   }
 }
 
-export function canonicalizeUrl(input) {
+export function canonicalizeUrl(input, extraStripParams = []) {
   const raw = String(input || '').trim();
   if (!raw) return '';
   try {
     const parsed = new URL(raw);
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+    const extraStripSet = new Set(
+      (Array.isArray(extraStripParams) ? extraStripParams : [])
+        .map((s) => String(s || '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    let host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+    if (host === 'old.reddit.com' || host === 'np.reddit.com' || host === 'new.reddit.com') {
+      host = 'reddit.com';
+    }
+    if (host === 'maps.google.com') {
+      host = 'google.com';
+    }
+
     let pathname = parsed.pathname.replace(/\/+$/, '') || '/';
     if (host === 'xiaohongshu.com') {
       const xhsNoteMatch = pathname.match(/^\/(?:search_result|discovery\/item)\/([a-f0-9]{16,32})$/i);
       if (xhsNoteMatch) {
         pathname = `/explore/${xhsNoteMatch[1].toLowerCase()}`;
+      }
+    } else if (host === 'reddit.com') {
+      pathname = pathname.replace(/\.(?:json|rss)$/i, '').replace(/\/+$/, '') || '/';
+      const redditCommentMatch = pathname.match(/^\/r\/([^/]+)\/comments\/([a-z0-9]+)(?:\/.*)?$/i);
+      if (redditCommentMatch) {
+        pathname = `/r/${redditCommentMatch[1].toLowerCase()}/comments/${redditCommentMatch[2].toLowerCase()}`;
+      } else {
+        const redditUserMatch = pathname.match(/^\/u\/([^/]+)$/i);
+        if (redditUserMatch) {
+          pathname = `/user/${redditUserMatch[1].toLowerCase()}`;
+        }
+      }
+    } else if (host === 'google.com' && pathname.startsWith('/maps/place/')) {
+      const placeMatch = pathname.match(/^(\/maps\/place\/[^/]+)(?:\/@.*)?$/i);
+      if (placeMatch) {
+        pathname = placeMatch[1];
       }
     }
 
@@ -300,6 +541,7 @@ export function canonicalizeUrl(input) {
       const kl = k.toLowerCase();
       if (
         TRACKING_QUERY_PARAMS.has(kl) ||
+        extraStripSet.has(kl) ||
         kl.startsWith('utm_') ||
         kl.startsWith('__cft__')
       ) {
@@ -345,20 +587,48 @@ export function normalizeSourceType(input) {
   ) {
     return 'competitor_comment';
   }
+  if (
+    raw === 'public_listing' ||
+    raw === 'listing' ||
+    raw === 'directory' ||
+    raw === 'cold_email' ||
+    raw === '官网建联' ||
+    raw === '官网/名录建联' ||
+    raw === '名录' ||
+    raw === '门店'
+  ) {
+    return 'public_listing';
+  }
+  if (
+    raw === 'tender_notice' ||
+    raw === 'tender' ||
+    raw === 'bidding' ||
+    raw === '招中标' ||
+    raw === '招中标公告' ||
+    raw === '中标公告' ||
+    raw === '招标公告'
+  ) {
+    return 'tender_notice';
+  }
   return 'buyer_post';
 }
 
 export function getSourceTypeLabel(sourceType) {
-  return normalizeSourceType(sourceType) === 'competitor_comment' ? '评论截流' : '自发求购';
+  const norm = normalizeSourceType(sourceType);
+  if (norm === 'competitor_comment') return '评论截流';
+  if (norm === 'public_listing') return '官网/名录建联';
+  if (norm === 'tender_notice') return '招中标公告';
+  return '自发求购';
 }
 
-export function computeDedupKey(lead) {
-  const channel = normalizeChannel(lead.channel);
-  const authorCanon = isValidHttpUrl(lead.author_url) ? canonicalizeUrl(lead.author_url) : '';
+export function computeDedupKey(lead, customRegistry = null) {
+  const channel = normalizeChannel(lead.channel, customRegistry);
+  const extraStrip = getChannelStripParams(channel, customRegistry);
+  const authorCanon = isValidHttpUrl(lead.author_url) ? canonicalizeUrl(lead.author_url, extraStrip) : '';
   if (authorCanon) {
     return `${channel}::author::${authorCanon}`;
   }
-  const postCanon = isValidHttpUrl(lead.post_url) ? canonicalizeUrl(lead.post_url) : '';
+  const postCanon = isValidHttpUrl(lead.post_url) ? canonicalizeUrl(lead.post_url, extraStrip) : '';
   const buyer = normalizeName(lead.buyer_name) || 'unknown';
   if (postCanon) {
     return `${channel}::post::${postCanon}::${buyer}`;
@@ -570,6 +840,19 @@ export function lintLeadDrafts(lead, comparisonLeads = []) {
         });
       }
     }
+    if (normalizeChannel(lead.channel) === 'reddit') {
+      for (const rule of REDDIT_SELF_PROMO_PATTERNS) {
+        const m = lead.public_reply_draft.match(rule.regex);
+        if (m) {
+          warnings.push({
+            code: 'reddit_self_promo_comment',
+            severity: 'high',
+            buyer_name: lead.buyer_name,
+            message: `Reddit 公开评论草稿命中${rule.label}「${m[0]}」，极易被版主删帖封号；评论区须保持 100% 客观无自推，把合作意愿留在私信。`,
+          });
+        }
+      }
+    }
   }
 
   const combinedDraft = `${lead.public_reply_draft || ''}\n${lead.dm_draft || ''}`;
@@ -582,6 +865,24 @@ export function lintLeadDrafts(lead, comparisonLeads = []) {
         buyer_name: lead.buyer_name,
         message: `英文草稿命中${rule.label}「${m[0]}」，容易被海外买家当垃圾开发信，请改写为 2~4 句自然 B2B 口语。`,
       });
+    }
+  }
+
+  const dmRaw = String(lead.dm_draft || '').trim();
+  if (dmRaw) {
+    const latinChars = (dmRaw.match(/[A-Za-z]/g) || []).length;
+    const totalNonSpace = dmRaw.replace(/\s+/g, '').length;
+    if (totalNonSpace > 0 && latinChars / totalNonSpace > 0.5) {
+      const wordCount = dmRaw.split(/\s+/).filter(Boolean).length;
+      if (wordCount > ENGLISH_DM_MAX_WORDS) {
+        warnings.push({
+          code: 'cold_email_too_long',
+          severity: 'low',
+          buyer_name: lead.buyer_name,
+          word_count: wordCount,
+          message: `英文私信/冷邮件偏长（${wordCount} 词，建议控制在 40~100 词内），过长会明显拉低海外买家回复率。`,
+        });
+      }
     }
   }
 
@@ -690,14 +991,14 @@ export function parseCsv(content) {
   return rows.filter((r) => r.some((c) => c.trim() !== ''));
 }
 
-export function serializeLeadsToCsv(leads) {
+export function serializeLeadsToCsv(leads, customRegistry = null) {
   const lines = [CSV_HEADERS.map(escapeCsvCell).join(',')];
   for (const item of leads) {
     const row = [
       item.dedup_key,
       item.found_date,
       item.signal_date || '',
-      getChannelLabel(item.channel),
+      getChannelLabel(item.channel, customRegistry),
       item.tier,
       item.region || '',
       item.buyer_name || '',
@@ -837,13 +1138,14 @@ export function saveStore(dataDir, leads, seenPosts = [], runs = [], options = {
   };
   writeJsonAtomic(jsonPath, JSON.stringify(payload, null, 2) + '\n');
 
+  const customRegistry = options.customRegistry || loadCustomChannels(dir);
   const skipCsv = Boolean(options.skipCsv) && fs.existsSync(csvPath);
   const csvResult = skipCsv
     ? { csvLocked: false, csvPath, pendingCsvPath: '', csvWarning: '' }
     : writeCsvSafe(
         csvPath,
         pendingCsvPath,
-        serializeLeadsToCsv(leads),
+        serializeLeadsToCsv(leads, customRegistry),
         options.csvWriter || fs.writeFileSync,
       );
 
@@ -909,7 +1211,9 @@ export function syncLedger(dataDir, options = {}) {
 
 export function validateAndNormalizeLead(raw, defaults = {}) {
   const errors = [];
-  const channel = normalizeChannel(raw.channel || defaults.channel);
+  const customRegistry = defaults.customRegistry || null;
+  const channel = normalizeChannel(raw.channel || defaults.channel, customRegistry);
+  const customCfg = customRegistry?.bySlug?.get(channel) || null;
   const evidence = String(raw.evidence_quote || raw.evidence || '').trim();
   const postUrl = String(raw.post_url || '').trim();
   const authorUrl = String(raw.author_url || '').trim();
@@ -953,14 +1257,22 @@ export function validateAndNormalizeLead(raw, defaults = {}) {
     };
   }
 
-  const sourceType = normalizeSourceType(raw.source_type);
+  const rawSourceType = String(raw.source_type || '').trim();
+  const sourceType = rawSourceType
+    ? normalizeSourceType(rawSourceType)
+    : (customCfg?.default_source_type || normalizeSourceType(defaults.source_type));
   const tierRaw = String(raw.tier || 'B').trim().toUpperCase();
   const tier = tierRaw === 'A' ? 'A' : 'B';
 
-  // Deterministic anti-poaching guardrail: never leave a public comment draft on non-owner posts.
-  const publicReplyDraft = sourceType === 'competitor_comment'
-    ? COMMENT_POACH_GUARD_NOTE
-    : String(raw.public_reply_draft || '').trim();
+  // Deterministic scenario guardrail for public_reply_draft
+  let publicReplyDraft = String(raw.public_reply_draft || '').trim();
+  if (sourceType === 'competitor_comment') {
+    publicReplyDraft = COMMENT_POACH_GUARD_NOTE;
+  } else if (sourceType === 'public_listing') {
+    publicReplyDraft = NON_POST_NO_COMMENT_NOTE;
+  } else if (sourceType === 'tender_notice') {
+    publicReplyDraft = TENDER_NO_COMMENT_NOTE;
+  }
 
   const normalized = {
     dedup_key: '',
@@ -981,7 +1293,7 @@ export function validateAndNormalizeLead(raw, defaults = {}) {
     notes: String(raw.notes || '').trim(),
     run_id: String(raw.run_id || defaults.run_id || '').trim(),
   };
-  normalized.dedup_key = computeDedupKey(normalized);
+  normalized.dedup_key = computeDedupKey(normalized, customRegistry);
 
   return { ok: true, expired: false, lead: normalized };
 }
@@ -994,18 +1306,19 @@ export function validateAndNormalizeLead(raw, defaults = {}) {
  * 4) Same canonical post_url + normalized buyer_name (when at least one lacks author_url)
  * 5) Same specific (non-placeholder, non-generic, >=2 meaningful chars) buyer_name (when at least one lacks author_url)
  */
-function findDuplicateMatch(existingLeads, candidate) {
-  const candAuthor = isValidHttpUrl(candidate.author_url) ? canonicalizeUrl(candidate.author_url) : '';
-  const candPost = isValidHttpUrl(candidate.post_url) ? canonicalizeUrl(candidate.post_url) : '';
+function findDuplicateMatch(existingLeads, candidate, customRegistry = null) {
+  const extraStrip = getChannelStripParams(candidate.channel, customRegistry);
+  const candAuthor = isValidHttpUrl(candidate.author_url) ? canonicalizeUrl(candidate.author_url, extraStrip) : '';
+  const candPost = isValidHttpUrl(candidate.post_url) ? canonicalizeUrl(candidate.post_url, extraStrip) : '';
   const candName = normalizeName(candidate.buyer_name);
   const candNameSpecific = isSpecificBuyerName(candidate.buyer_name);
 
   for (const lead of existingLeads) {
-    if (normalizeChannel(lead.channel) !== candidate.channel) continue;
+    if (normalizeChannel(lead.channel, customRegistry) !== candidate.channel) continue;
     if (lead.dedup_key === candidate.dedup_key) {
       return { matched: lead, reason: 'dedup_key' };
     }
-    const leadAuthor = isValidHttpUrl(lead.author_url) ? canonicalizeUrl(lead.author_url) : '';
+    const leadAuthor = isValidHttpUrl(lead.author_url) ? canonicalizeUrl(lead.author_url, extraStrip) : '';
     if (candAuthor && leadAuthor && candAuthor === leadAuthor) {
       return { matched: lead, reason: 'author_url' };
     }
@@ -1013,7 +1326,7 @@ function findDuplicateMatch(existingLeads, candidate) {
       continue;
     }
 
-    const leadPost = isValidHttpUrl(lead.post_url) ? canonicalizeUrl(lead.post_url) : '';
+    const leadPost = isValidHttpUrl(lead.post_url) ? canonicalizeUrl(lead.post_url, extraStrip) : '';
     const leadName = normalizeName(lead.buyer_name);
     if (candPost && leadPost && candPost === leadPost && candName && candName === leadName) {
       return { matched: lead, reason: 'post_and_name' };
@@ -1028,6 +1341,8 @@ function findDuplicateMatch(existingLeads, candidate) {
 export function appendLeads(dataDir, rawItems, defaults = {}) {
   initLedger(dataDir);
   const { leads: existing, seenPosts, runs } = loadStore(dataDir);
+  const customRegistry = loadCustomChannels(dataDir);
+  const effectiveDefaults = { ...defaults, customRegistry };
 
   const items = Array.isArray(rawItems) ? rawItems : [rawItems];
   const added = [];
@@ -1041,7 +1356,7 @@ export function appendLeads(dataDir, rawItems, defaults = {}) {
       rejected.push({ raw, errors: ['无效记录：必须为 JSON 对象'] });
       continue;
     }
-    const check = validateAndNormalizeLead(raw, defaults);
+    const check = validateAndNormalizeLead(raw, effectiveDefaults);
     if (!check.ok) {
       if (check.expired) {
         expired.push({
@@ -1057,7 +1372,7 @@ export function appendLeads(dataDir, rawItems, defaults = {}) {
       continue;
     }
 
-    const dup = findDuplicateMatch(existing, check.lead);
+    const dup = findDuplicateMatch(existing, check.lead, customRegistry);
     if (dup) {
       // Backfill author_url if the existing record lacked one and the new duplicate carries it.
       let backfilledAuthorUrl = false;
@@ -1076,7 +1391,7 @@ export function appendLeads(dataDir, rawItems, defaults = {}) {
 
     // Compare against recent same-channel leads + already added batch items for anti-homogenization lint.
     const recentSameChannel = existing
-      .filter((l) => normalizeChannel(l.channel) === check.lead.channel)
+      .filter((l) => normalizeChannel(l.channel, customRegistry) === check.lead.channel)
       .slice(-15);
     const leadWarnings = lintLeadDrafts(check.lead, recentSameChannel);
     if (leadWarnings.length > 0) {
@@ -1089,6 +1404,7 @@ export function appendLeads(dataDir, rawItems, defaults = {}) {
 
   const saved = saveStore(dataDir, existing, seenPosts, runs, {
     csvWriter: defaults.csvWriter,
+    customRegistry,
   });
   return {
     added_count: added.length,
@@ -1112,18 +1428,20 @@ export function appendLeads(dataDir, rawItems, defaults = {}) {
 export function markSeenPosts(dataDir, rawItems, defaults = {}) {
   initLedger(dataDir);
   const { leads, seenPosts, runs } = loadStore(dataDir);
+  const customRegistry = loadCustomChannels(dataDir);
   const items = Array.isArray(rawItems) ? rawItems : [rawItems];
 
   const existingSet = new Set(
-    seenPosts.map((s) => `${normalizeChannel(s.channel)}::${s.canonical_url}`),
+    seenPosts.map((s) => `${normalizeChannel(s.channel, customRegistry)}::${s.canonical_url}`),
   );
   let addedCount = 0;
 
   for (const item of items) {
     const obj = typeof item === 'string' ? { url: item } : item;
     if (!obj || !isValidHttpUrl(obj.url)) continue;
-    const channel = normalizeChannel(obj.channel || defaults.channel);
-    const canon = canonicalizeUrl(obj.url);
+    const channel = normalizeChannel(obj.channel || defaults.channel, customRegistry);
+    const extraStrip = getChannelStripParams(channel, customRegistry);
+    const canon = canonicalizeUrl(obj.url, extraStrip);
     const composite = `${channel}::${canon}`;
     if (existingSet.has(composite)) continue;
     existingSet.add(composite);
@@ -1199,7 +1517,11 @@ export function normalizeRunRecord(raw, defaults = {}) {
 export function recordRun(dataDir, rawRun, defaults = {}) {
   initLedger(dataDir);
   const { leads, seenPosts, runs } = loadStore(dataDir);
-  const normalized = normalizeRunRecord(rawRun, defaults);
+  const customRegistry = loadCustomChannels(dataDir);
+  const normalized = normalizeRunRecord(rawRun, {
+    ...defaults,
+    channel: normalizeChannel(rawRun.channel || defaults.channel, customRegistry),
+  });
   const existingIdx = runs.findIndex((r) => r.run_id === normalized.run_id);
   if (existingIdx >= 0) {
     runs[existingIdx] = normalized;
@@ -1278,20 +1600,21 @@ export function summarizeKeywordHistory(runs, channel = '') {
 
 export function getDedupKeys(dataDir, options = {}) {
   const { leads: allLeads, seenPosts: allSeenPosts, runs: allRuns } = loadStore(dataDir);
-  const channelFilter = options.channel ? normalizeChannel(options.channel) : '';
+  const customRegistry = loadCustomChannels(dataDir);
+  const channelFilter = options.channel ? normalizeChannel(options.channel, customRegistry) : '';
   const seenLimit =
     options.seenLimit !== undefined && options.seenLimit !== null
       ? Number(options.seenLimit)
       : DEFAULT_SEEN_LIMIT;
 
   const leads = channelFilter
-    ? allLeads.filter((l) => normalizeChannel(l.channel) === channelFilter)
+    ? allLeads.filter((l) => normalizeChannel(l.channel, customRegistry) === channelFilter)
     : allLeads;
   const seenPosts = channelFilter
-    ? allSeenPosts.filter((s) => normalizeChannel(s.channel) === channelFilter)
+    ? allSeenPosts.filter((s) => normalizeChannel(s.channel, customRegistry) === channelFilter)
     : allSeenPosts;
   const runs = channelFilter
-    ? allRuns.filter((r) => normalizeChannel(r.channel) === channelFilter)
+    ? allRuns.filter((r) => normalizeChannel(r.channel, customRegistry) === channelFilter)
     : allRuns;
 
   const uniqueSeenUrls = Array.from(new Set([...seenPosts].reverse().map((s) => s.canonical_url)));
@@ -1308,9 +1631,12 @@ export function getDedupKeys(dataDir, options = {}) {
     canonical_urls: Array.from(
       new Set(
         leads
-          .flatMap((l) => [l.author_url, l.post_url])
-          .filter(isValidHttpUrl)
-          .map(canonicalizeUrl),
+          .flatMap((l) => {
+            const extraStrip = getChannelStripParams(l.channel, customRegistry);
+            return [l.author_url, l.post_url]
+              .filter(isValidHttpUrl)
+              .map((u) => canonicalizeUrl(u, extraStrip));
+          }),
       ),
     ),
     seen_posts_count: seenPosts.length,
@@ -1323,15 +1649,21 @@ export function getDedupKeys(dataDir, options = {}) {
 
 export function getLedgerStats(dataDir, options = {}) {
   const { leads: allLeads, seenPosts, runs } = loadStore(dataDir);
-  const channelFilter = options.channel ? normalizeChannel(options.channel) : '';
+  const customRegistry = loadCustomChannels(dataDir);
+  const channelFilter = options.channel ? normalizeChannel(options.channel, customRegistry) : '';
   const leads = channelFilter
-    ? allLeads.filter((l) => normalizeChannel(l.channel) === channelFilter)
+    ? allLeads.filter((l) => normalizeChannel(l.channel, customRegistry) === channelFilter)
     : allLeads;
 
   const byChannel = {};
   const byTier = { A: 0, B: 0 };
   const byStatus = {};
-  const bySourceType = { buyer_post: 0, competitor_comment: 0 };
+  const bySourceType = {
+    buyer_post: 0,
+    competitor_comment: 0,
+    public_listing: 0,
+    tender_notice: 0,
+  };
 
   for (const l of leads) {
     const ch = normalizeChannel(l.channel);
@@ -1429,7 +1761,8 @@ function renderRunRecapSection(run) {
 
 export function generateReport(dataDir, options = {}) {
   const { reportsDir, csvPath } = getLedgerPaths(dataDir);
-  const channel = options.channel ? normalizeChannel(options.channel) : '';
+  const customRegistry = loadCustomChannels(dataDir);
+  const channel = options.channel ? normalizeChannel(options.channel, customRegistry) : '';
   const dateStr = options.date || todayDateString();
   const runId = options.runId || '';
 
@@ -1445,6 +1778,7 @@ export function generateReport(dataDir, options = {}) {
   const { leads: allLeads, seenPosts, runs } = loadStore(dataDir);
   const saved = saveStore(dataDir, allLeads, seenPosts, runs, {
     csvWriter: options.csvWriter,
+    customRegistry,
   });
 
   if (!runSummary && runId) {
@@ -1453,7 +1787,7 @@ export function generateReport(dataDir, options = {}) {
 
   let selected = allLeads.filter((l) => {
     if (runId) return l.run_id === runId;
-    if (channel && l.channel !== channel) return false;
+    if (channel && normalizeChannel(l.channel, customRegistry) !== channel) return false;
     return l.found_date === dateStr;
   });
 
@@ -1465,7 +1799,7 @@ export function generateReport(dataDir, options = {}) {
   const tierACount = selected.filter((l) => l.tier === 'A').length;
   const tierBCount = selected.filter((l) => l.tier === 'B').length;
   const channelSlug = channel || 'all';
-  const channelTitle = channel ? getChannelLabel(channel) : '全渠道';
+  const channelTitle = channel ? getChannelLabel(channel, customRegistry) : '全渠道';
   const reportPath = resolveUniqueReportPath(reportsDir, `${dateStr}-${channelSlug}`);
 
   const xhsTip =
@@ -1513,13 +1847,19 @@ export function generateReport(dataDir, options = {}) {
         lines.push(lead.public_reply_draft);
         lines.push('```');
         lines.push('');
-      } else {
+      } else if (lead.source_type === 'competitor_comment') {
         lines.push(`> ℹ️ **评论区提醒**：${COMMENT_POACH_GUARD_NOTE}，请直接发下方 1 对 1 私信。`);
         lines.push('');
       }
 
       if (lead.dm_draft) {
-        lines.push('**1 对 1 私信草稿：**');
+        const draftHeading =
+          lead.source_type === 'public_listing'
+            ? '**冷邮件 / 主动建联破冰草稿：**'
+            : lead.source_type === 'tender_notice'
+              ? '**招中标电联 / 商务对接破冰草稿：**'
+              : '**1 对 1 私信草稿：**';
+        lines.push(draftHeading);
         lines.push('```text');
         lines.push(lead.dm_draft);
         lines.push('```');
@@ -1561,11 +1901,11 @@ export function getInputSchemas() {
         signal_date: '2026-12-18',
         region: '广东（海外请标：海外 · IP:新加坡）',
         buyer_name: '真实买家昵称',
-        source_type: 'buyer_post | competitor_comment',
-        evidence_quote: '原文痛点/求购证据原句（评论截流短句请带《原帖标题》评论：前缀）',
+        source_type: 'buyer_post | competitor_comment | public_listing | tender_notice',
+        evidence_quote: '原文痛点/求购证据原句（评论截流短句请带《原帖标题》评论：前缀；官网/标讯写明需求或项目要点）',
         angle: '简短切入建议',
-        public_reply_draft: '仅 buyer_post 填 20~45 字纯干货软回复；competitor_comment 留空自动填护栏提示',
-        dm_draft: '差异化 1 对 1 私信草稿（同批次错开句式，仅用白名单筹码）',
+        public_reply_draft: '仅 buyer_post 填 20~45 字纯干货软回复；其余 3 种场景留空自动填护栏提示',
+        dm_draft: '差异化 1 对 1 私信 / 英文冷邮件 / 招中标电联破冰草稿（同批次错开句式，仅用白名单筹码）',
         post_url: 'https://www.xiaohongshu.com/explore/<id>?xsec_token=...',
         author_url: 'https://www.xiaohongshu.com/user/profile/<id>',
         notes: '补充观察备注（可选）',
@@ -1636,6 +1976,10 @@ function runCli() {
 
     const dataDir = resolveDataDir(rootDir, opts.profile ? String(opts.profile) : '');
 
+    if (command === 'channels') {
+      console.log(JSON.stringify(listChannels(dataDir), null, 2));
+      return;
+    }
     if (command === 'init') {
       console.log(JSON.stringify(initLedger(dataDir), null, 2));
       return;
@@ -1746,7 +2090,7 @@ function runCli() {
     }
 
     console.error(
-      '用法: node ledger.mjs <profiles|schema|init|keys|append|mark-seen|record-run|report|sync|stats|invalid> --dir <rootDir> [--profile <slug>] [--channel <name>] [--file <json>|--stdin|--url <url>] [--summary-file <json>] [--max-age-days 90] [--seen-limit 200] [--run-id <id>] [--date YYYY-MM-DD]',
+      '用法: node ledger.mjs <profiles|channels|schema|init|keys|append|mark-seen|record-run|report|sync|stats|invalid> --dir <rootDir> [--profile <slug>] [--channel <name>] [--file <json>|--stdin|--url <url>] [--summary-file <json>] [--max-age-days 90] [--seen-limit 200] [--run-id <id>] [--date YYYY-MM-DD]',
     );
     process.exitCode = 1;
   } catch (err) {

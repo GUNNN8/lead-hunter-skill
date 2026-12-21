@@ -1,89 +1,106 @@
-# 场景智能与反同质化去硬广话术规范（Outreach Rules）
+# 全渠道场景智能与反同质化去硬广话术规范（Outreach Rules）
 
-所有线索最终都由用户自己「复制 → 粘贴 → 回车」发送。话术的核心标准不是“写得像公文”，而是 **不触发平台吞评/相似私信限流、不像群发机器、让对方愿意回你第一句话**。
+所有线索最终都由用户自己「复制 → 粘贴 → 回车（或发邮件/拨号）」完成触达。话术的核心标准不是“写得像公文”，而是 **不触发平台吞评/相似私信限流/邮箱垃圾箱、不像群发机器、让对方愿意回你第一句话**。
 
 ---
 
-## 1. 场景分流硬规则（必守！）
+## 1. 四场景分流硬规则（必守！与 `ledger.mjs` 联动）
 
-| 来源场景 (`source_type`) | 是否生成「公开评论软回复」 | 是否生成「1 对 1 私信草稿」 | 原因 |
-|---|---|---|---|
-| **`buyer_post`**（买家自己发的求助/避坑/新品筹备帖） | ✅ **生成**（1~2 句简短答疑/搭话） | ✅ **生成**（低摩擦破冰私信） | 先在帖下留一句懂行的软回复刷眼熟，能显著提高随后私信的通过率与回复率 |
-| **`competitor_comment`**（在同行广告帖、KOL 推广帖或他人求助帖评论区抓到的买家） | ❌ **留空**（固定标注：`非本人主帖评论区勿留评`） | ✅ **生成**（自然切入的 1 对 1 私信） | 在别人帖子楼下给评论者公开留推销极易被原博主删评、拉黑或触发平台反抢客限流 |
+| 来源场景 (`source_type`) | 适用渠道 | 公开评论软回复 (`public_reply_draft`) | 1 对 1 破冰草稿 (`dm_draft`) | 原因与护栏 |
+|---|---|---|---|---|
+| **`buyer_post`**（买家自发求助/避坑/筹备帖） | 小红书 / FB / Reddit / 知乎 / LinkedIn 求购帖 | ✅ **生成**（1~2 句简短干货答疑；Reddit 零自推） | ✅ **生成**（低摩擦 1 对 1 私信） | 先在帖下留一句懂行的软回复刷眼熟，能显著提高随后私信回复率 |
+| **`competitor_comment`**（在同行/KOL/他人帖、视频、回答评论区抓到的买家） | 小红书 / FB / 抖音 / 知乎 / Reddit / TikTok 评论截流 | ❌ **留空**（代码自动填：`非本人主帖评论区勿留评`） | ✅ **生成**（自然切入的 1 对 1 私信） | 在别人帖子/视频楼下公开抢客极易被原博主删评、拉黑或触发限流 |
+| **`public_listing`**（官网/独立站/地图门店/LinkedIn与IG主页主动建联） | Shopify / 官网 / Google Maps / LinkedIn `/in` / IG & TikTok Bio | ❌ **留空**（代码自动填：`非帖文渠道无需评论`） | ✅ **生成**（英文 Cold Email / 300 字符连接附言 / 品牌 DM） | 主动建联无帖文评论区，报告自动渲染为「冷邮件 / 主动建联破冰草稿」 |
+| **`tender_notice`**（政府采购/企业招中标公告） | 中国政府采购网 / 公共资源交易平台 / 招投标网 | ❌ **留空**（代码自动填：`招中标公告无需评论`） | ✅ **生成**（30 秒电联开场白 + 商务邮件/微信首句） | 政企标讯走电话/商务对接，报告自动渲染为「招中标电联 / 商务对接破冰草稿」 |
 
 ---
 
 ## 2. 真实筹码白名单 + 地理约束校验（反幻觉铁律）
 
 1. **严格白名单**：生成任何话术前，必须对照当前档案 `my-profile.md` 的「真实筹码白名单」与「禁止提及红线」；
-   - **严禁出现**：白名单之外的认证（如 FSC/ISO/FDA）、编造的工厂面积/设备数量、未授权的死价格、虚构的知名合作品牌或未提供的所在城市。
+   - **严禁出现**：白名单之外的认证（如 FSC/ISO/FDA/欧盟标准）、编造的工厂面积/设备数量、未授权的死价格、虚构的知名合作品牌、或画像里未提供的所在城市。
 2. **地理/实体强约束筹码校验（实战防尴尬！）**：
    - 像 **“到厂现场看货试机 / 上门量尺 / 同城配送”** 这类强依赖地理距离的筹码：
-     - 如果 `my-profile.md` **未填写具体城市**，或买家 IP/地区明显在跨省异地 → **第一条破冰私信不要生硬邀约“到厂看货”**（对方连你在哪个省都不知道，反而显得像群发模板！）；
-     - 优先改为零距离门槛的动作：**“按你主打品类/尺寸帮你捋一下配置思路” / “发几张同品类实拍或试机视频给你参考”**，等对方回复有意向后再自然沟通所在地与看厂安排；
-     - 只有当画像明确写了城市且买家就在同城/邻近省份（或买家主动提要实地看货）时，再顺手带出“方便的话也欢迎来厂里现场看看”。
-3. **默认低压降敏**：不要一上来把完整公司全称和推销长文全甩过去，先用**懂工艺/懂选型/懂避坑的具体小建议**建立信任。
+     - 如果 `my-profile.md` **未填写具体城市**，或买家 IP/地区明显在跨省异地 → **第一条破冰私信不要生硬邀约“到厂看货”**；
+     - 优先改为零距离门槛的动作：**“按你主打品类/尺寸帮你捋一下配置思路” / “发几张同品类实拍或试机视频给你参考”**，聊热后再沟通实地看厂。
+3. **默认低压降敏**：不要一上来把完整公司全称和推销长文全甩过去，先用**懂工艺/懂选型/懂避坑的具体细节**建立信任。
 
 ---
 
 ## 3. 同批次反同质化防风控规则（与 `ledger.mjs` 质检联动）
 
-平台风控不仅盯敏感词，更会拦截**短时间内连续发出的高度相似私信**！同一批次（如 5~15 条）生成草稿时必须遵守：
+平台风控不仅盯敏感词，更会拦截**短时间内连续发出的高度相似私信或冷邮件**！同一批次（如 4~15 条）生成草稿时必须遵守：
 
-1. **严禁复用同一套模板骨架**：不要每条都用“你好呀，看到你在问 XX～我们是做了十几年的源头工厂…方便的话到厂看货…不着急定”！
+1. **严禁复用同一套模板骨架**：不要每条都用一模一样的开头与收尾套话；
 2. **至少轮换 3 种自然切入结构**：
    - **A. 先答痛点再亮身份型**：先一句话回应对方最关心的具体技术/预算/踩坑点，再顺带提 1 个白名单筹码；
-   - **B. 同场景参考切入型**：直接呼应对方门店面积/品类/批量，提一句平时给类似客户做配置时最容易忽略的坑，问需不需要发份参考思路；
-   - **C. 极简轻问型（35~60 字）**：像同行熟人一样简短问一句核心变量（比如主打品项/批量/交期），绝不堆砌介绍，把压力降到最低。
-3. **每条只选 1~2 个最贴合的筹码**：不要把白名单里的 3~4 条优势机械塞进每一条私信里；
-4. **`ledger.mjs` 自动护栏**：`append` 会自动计算新私信与同渠道近期私信的字符相似度，若超过 55% 会弹出 `dm_too_similar` 警告，收到警告后请调整措辞与结构。
+   - **B. 同场景参考切入型**：直接呼应对方门店/品类/SKU/批量，提一句平时给类似客户做配置时最容易忽略的坑，问需不需要发份参考思路；
+   - **C. 极简轻问型（35~60 字 / 35~65 words）**：像同行熟人一样简短问一句核心变量（如主打品项/尺寸/排期），零压迫感；
+3. **每条只选 1~2 个最贴合的筹码**：不要把白名单 3~4 条优势机械塞进每条草稿；
+4. **`ledger.mjs` 自动护栏**：`append` 会检测字符 3-gram 相似度（≥ 55% 触发 `dm_too_similar` 警告）及英文长度（> 140 词触发 `cold_email_too_long` 警告）。
 
 ---
 
 ## 4. 评论截流短证据上下文规范
 
-当 `source_type = competitor_comment` 且买家原评论极短（如“整个下来要多少钱？”“求推荐”“同问”）时，写入 `evidence_quote` **必须带原帖主题前缀**，例如：
-- ❌ 过短无上下文：`整个下来要多少钱？`
-- ✅ 自带上下文：`《45㎡私房工作室设备搭配》评论：整个下来要多少钱？`
-
-这样用户在 `leads.csv` 里无需逐条点开链接，扫一眼就能知道对方到底在询什么。
+当 `source_type = competitor_comment` 且买家原评论极短（如“整个下来要多少钱？”“求推荐”“Following!”）时，写入 `evidence_quote` **必须带原帖/视频主题前缀**，例如：
+- ✅ 中文：`《45㎡私房工作室设备搭配》评论：整个下来要多少钱？`
+- ✅ 英文：`[Custom Rigid Box Recommendations] Comment: Following! Need 500–1000 units for Q1.`
 
 ---
 
-## 5. 小红书中文话术规范（防幽灵吞评 Shadowban）
+## 5. 国内中文社媒/问答话术规范（小红书 / 抖音 / 知乎）
 
-### 高危吞评敏感词黑名单（公开评论区严禁出现！`ledger.mjs` 会自动检测报警）
+### 高危吞评敏感词黑名单（公开评论区严禁出现！`ledger.mjs` 自动检测报警）
 - 联系方式引流类：`加V`、`加微`、`vx`、`微信号`、`私聊我`、`私我报价`、`滴我`、`留联系方式`、`主页看联系方式`、`WX`
 - 硬广推销类：`源头厂家直供`、`全网最低价`、`专业承接`、`欢迎询价`、`工厂直销`、`一条龙服务`、`下单立减`
 
-### 好话术示例（风格错开，像懂行的业内熟人随口支招）
+### 好话术写法（不同买家错开句式）
 1. **公开评论软回复（仅 `buyer_post`，20~45 字）**：
-   - 示例 A：*“做精华这种小尺寸彩盒确实容易卡在小批量起订量上，建议先拿现成刀版打白样测一下装瓶松紧，能省不少开模费。”*
-   - 示例 B：*“温差差 40 度很影响出品，建议空烤半小时拿炉温计测下四角和中心，先分清是探针偏了还是炉内受热不均。”*
-2. **1 对 1 私信草稿（45~95 字，不同买家错开句式）**：
-   - 示例 A（先答痛点型）：*“哈喽，刚刷到你在找美妆彩盒这边卡在小批起订量的问题～我们平时给护肤品牌做彩盒礼盒挺多的，小批试单也能先出打样。如果你尺寸还没最终定，我可以发几张同品类盒型实拍给你参考下工艺，不着急定。”*
-   - 示例 B（极简轻问型）：*“你好～看到你在评估商用烘焙设备的保值度和配件通用性，确实选型时容易踩小众配件买不到的坑。我们是做了十几年的设备源头厂，方便问下你这边主要做面包还是甜品吗？可以按你品类发份常见配置对比参考。”*
+   - 示例：*“做精华这种小尺寸彩盒确实容易卡在刀版和开机费上，建议先拿现成刀版打白样测装瓶松紧，能省不少开模费。”*
+2. **1 对 1 私信草稿（45~95 字，自然克制）**：
+   - 示例 A：*“看到你这批 1000 个烫金礼盒一周内要完工还得先打样，烫金版排期最容易被挤。我们平时美妆保健品礼盒做得比较多，可以先帮你核一下版费和打样排期能不能合上，方便发下盒型尺寸吗？”*
+   - 示例 B：*“哈喽～看到你在那条开店清单视频下问纸杯起订量。我们是做餐饮包装耗材的，1000 个起也能印 logo 试单。你这边主要是热饮纸杯还是冷饮杯？我可以先发几张厚薄实拍给你对比。”*
 
 ---
 
-## 6. Facebook 海外英文话术规范（拒绝中式模板垃圾信）
+## 6. 海外英文社媒话术规范（Facebook / Reddit / IG / TikTok）
 
-### 严禁出现的“秒进垃圾箱”模板腔（`ledger.mjs` 会自动检测报警）
-- ❌ `Dear Sir/Madam, we are a professional leading manufacturer in China with 15+ years experience...`
-- ❌ 一上来贴满 WhatsApp、邮箱、官网、目录链接、10 条工厂优势长段落；
-- ❌ 机械堆砌 `high quality, competitive price, best service, 100% customizable, free shipping worldwide`。
+### 严禁出现的两类雷区（`ledger.mjs` 自动检测报警）
+1. **中式垃圾开发信模板腔**：`Dear Sir/Madam`、`leading manufacturer in China`、`high quality, competitive price`、`WhatsApp me for best rate`、`100% customizable`、`free shipping worldwide`；
+2. **Reddit 公开评论零自推红线**：在 Reddit 帖子下留公开评论时，**绝对不能出现** `DM me`、`PM me`、`check my profile`、`we are a manufacturer`、`our factory`、`WhatsApp`——评论只给纯中立干货，合作切入只放 1 对 1 私信！
 
-### 好英文话术写法（2~4 句地道简短 B2B 口语，同样同批错开句式）
-1. **公开评论软回复（仅 `buyer_post`，1~2 句，20~35 words）**：
-   - Example: *"For small-batch skincare boxes, testing a plain structural mockup first usually saves a lot of re-tooling headaches once you finalize bottle tolerances."*
-2. **1 对 1 Messenger / DM 草稿（35~70 words，自然、平等、低摩擦）**：
-   - Example A: *"Hey [Name], saw your post in [Group] about custom rigid boxes for your skincare launch. We run a direct paper box shop and work with indie beauty brands on smaller first runs without rigid MOQ walls. Happy to share a few real finish photos or quick feedback on your dieline if useful?"*
-   - Example B: *"Hi [Name] — noticed your question on custom gift box lead times. If you're still comparing options, I can send over 2–3 real production photos for similar box structures so you have a clearer benchmark before locking specs. No rush at all."*
+### 好英文社媒话术（40~80 words，简短平等）
+- **公开评论（`buyer_post`，1~2 句，零自推）**：*"For 500–1,000 rigid skincare boxes, checking a plain white structural mockup before locking foil tooling usually saves a full revision cycle."*
+- **1 对 1 DM（`dm_draft`，40~75 words）**：*"Hey [Name], noticed your post on r/shopify about high MOQs for your serum boxes. We run a direct paper box shop and often help indie beauty launches with smaller pilot runs first. Happy to send 2–3 real finish photos or quick dieline feedback if that's useful—no rush at all."*
 
 ---
 
-## 7. 意向分级标准（写入 `leads.csv` 的 `意向等级`）
+## 7. 非社媒主动建联话术规范（Cold Email / LinkedIn / 招中标电联）
 
-- **`A` 级（高意向优先跟进）**：明确处于选供应商/选型对比/打样/比价/急单/换厂阶段，品类与业务高度匹配，且能直接定位到真实买家主页或明确采购清单。
-- **`B` 级（中意向值得跟进）**：正在筹备开店/新品牌/新品线、吐槽现有产品准备换厂、或在评论区表露明确询价兴趣（如“整套要多少钱”“求靠谱推荐”），细节待进一步确认。
-- 不达标（纯 C 端自用/同行伪装/无需求证据）→ **直接过滤，不入库**。
+1. **海外独立站 / Google Maps 英文 Cold Email（`public_listing`，45~95 words）**：
+   - 格式包含极简 `Subject:`（3~6 词，无感叹号、不全大写）+ 3~4 句正文：
+     - 第 1 句必须点出你在对方官网/门店看到的**1 个具体真实产品或特色**；
+     - 第 2 句点出 1~2 条白名单筹码；
+     - 第 3 句极轻微动作（问是否方便发 2~3 张同类实拍参考，首封不塞附件与一堆外链）。
+   - Example:
+     ```text
+     Subject: Packaging note for Aura Botanical
+     Hi Aura Botanical team, loved the minimalist matte look on your 30ml Botanical Serum line. We run a direct paper box print shop working with indie skincare brands on smaller pilot batches and custom rigid gift sets. If you're reviewing packaging options for upcoming sets, happy to share 2–3 real photos of similar matte finishes for reference—would that be helpful?
+     ```
+2. **LinkedIn 决策人连接附言（`public_listing`，严控 ≤ 300 字符 / ~45 words）**：
+   - Example: *"Hi [Name], admired [Brand]'s new serum launch. I work with indie beauty brands on low-MOQ custom boxes & prototyping—would love to connect and share structural samples whenever you're next reviewing suppliers."*
+3. **国内招中标电联 & 商务首句（`tender_notice`）**：
+   - 严禁冒充政府或招标代理；直奔主题、克制专业：
+     ```text
+     【30秒电话开场白】您好，请问是 XX 公司负责《XX 礼盒/设备采购项目》的王经理吗？我在政府采购网公开中标公告看到贵司刚中标这个项目，祝贺一下！我们是做 XX 的源头工厂（仅提白名单 1~2 条筹码），想顺便问下这个项目的配套供货厂家是否已经定妥？如果还需要备选厂家比价或看实拍样，方便加个微信把同类案例和报价单发您留个底吗？
+     【加微信/邮件首句】王经理您好，在公开中标公告看到贵司中标《XX 项目》，我们是做 XX 的源头厂家，发几款同品类实拍供您配套选型备选参考，打扰勿怪。
+     ```
+
+---
+
+## 8. 意向分级标准（写入 `leads.csv` 的 `意向等级`）
+
+- **`A` 级（高意向优先跟进）**：明确处于选供应商/选型比价/打样/急单/换厂阶段，或刚中标高匹配大额项目，或海外成长期独立品牌且有直达邮箱/主页、高度匹配业务。
+- **`B` 级（中意向值得跟进）**：筹备早期、评论区表露明确询价兴趣、存在部分品类/体量/认证缺口待确认，或有待进一步核实需求细节的潜在门店/品牌。
+- 不达标（纯 C 端/同行伪装/僵尸站/大集团无切入口/超 90 天旧需求）→ **直接过滤，不入库**。

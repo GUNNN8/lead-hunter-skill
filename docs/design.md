@@ -1,6 +1,6 @@
-# Lead Hunter Skill — 产品与架构设计规格（v0.3）
+# Lead Hunter Skill — 产品与架构设计规格（v0.4）
 
-> **设计原则**：Doc-First、Agent-Native、零重型依赖、工具解耦、公私物理隔离、合规只读、越跑越准。
+> **设计原则**：Doc-First、Agent-Native、零重型依赖、工具解耦、公私物理隔离、全渠道可插拔、合规只读、越跑越准。
 
 ---
 
@@ -8,134 +8,116 @@
 
 ### 1.1 为什么从独立 Web 工作台转向通用 Agent Skill？
 - **宿主普及化趋势**：大众桌面办公 Agent（如 WorkBuddy、Claude Cowork）与开发者 Agent（Antigravity、DeepSeek Harness、Cursor）正在成为统一的本地运行底座；重复造前后端 UI 与定时任务轮子维护成本过高。
-- **对抗平台 DOM 脆弱性**：传统硬编码爬虫脚本在小红书、Facebook 等社媒前端微调选择器后即失效；改由通用 Agent 结合真实浏览器现场语义理解页面，配合轻量化 SOP 与防坑提示，跨平台泛化能力更强、维护成本降一个量级。
-- **单人高杠杆提效**：优先服务“单人单机轻量减负”场景——无需多人团队权限或服务器，只需打开 Agent 对话，10~20 分钟跑出一批可直接触达的高净值真买家清单。
+- **对抗平台 DOM 脆弱性**：传统硬编码爬虫脚本在社媒与网站改版后极易失效；改由通用 Agent 结合公开接口/搜索引擎/真实浏览器现场语义理解页面，配合轻量化渠道 SOP 与防坑提示，跨平台泛化能力更强、维护成本降一个量级。
+- **全渠道统一台账 + 面向自定义扩展**：无论是社媒显性求购（小红书/Facebook/Reddit/抖音/知乎）、外围搜索主动建联（海外独立站/LinkedIn/IG/TikTok）、本地商业地图（Google Maps）还是国内招中标公告（`tender`），最终都沉淀进同一套去重、防过期、质检与复盘体系；并为后续用户自定义私有渠道预留 `<DATA_DIR>/custom-channels/<slug>.md` 插槽。
 
 ### 1.2 核心非目标（明确不做）
 - ❌ 不做独立前后端 Web 服务、不做重型数据库、不引入第三方 npm 依赖；
-- ❌ 不做自动批量评论、自动群发私信（规避社媒 Shadowban 幽灵吞评与封号风险）；
+- ❌ 不做自动批量评论、自动群发私信或自动发冷邮件（规避社媒 Shadowban、封号与邮箱进垃圾箱风险）；
 - ❌ 不做任何绕过登录墙或自动破解滑块/验证码（CAPTCHA）的能力；
 - ❌ 不在 Skill 内部耦合定时调度器（定时运行交由宿主原生调度能力承载）。
 
 ---
 
-## 2. 数据、多业务档案与隐私隔离架构
+## 2. 数据、多业务档案、自定义渠道与隐私隔离架构
 
-Skill 代码本体与用户私有数据**严格物理分离**，并支持**多业务档案隔离**（向后兼容单目录模式）：
+Skill 代码本体与用户私有数据**严格物理分离**，并支持**多业务档案隔离**与**用户自定义渠道卡**：
 
 | 层次 | 目录位置 | 内容 | 是否进入公开仓库 |
 |---|---|---|---|
-| **Skill 程序本体** | `skills/lead-hunter/`（或宿主 `~/.workbuddy/skills/lead-hunter/`） | `SKILL.md`、`references/`、`templates/`、`scripts/ledger.mjs` | ✅ 100% 通用脱敏，可公开分发 |
-| **默认用户数据目录（单业务兼容）** | 固定全局优先目录（`用户显式指定 > ~/lead-hunter-data/ > 桌面/找客户台账/ > <cwd>/lead-hunter-data/`） | `my-profile.md`、`leads.json`（v3：含 `leads` + `seen_posts` + `runs`）、`leads.csv`、`reports/*.md` | ❌ 严禁提交，升级 Skill 不丢失 |
-| **多业务命名档案目录（可选）** | `<ROOT_DATA_DIR>/profiles/<slug>/`（通过 `--profile <slug>` 切换） | 每条产品线/行业独立的 `my-profile.md`、`leads.json`、`leads.csv`、`reports/*.md` | ❌ 严禁提交，避免跨行业混表 |
+| **Skill 程序本体** | `skills/lead-hunter/`（或宿主全局技能目录） | `SKILL.md`、`references/channels/*.md`、`templates/`、`scripts/ledger.mjs` | ✅ 100% 通用脱敏，可公开分发 |
+| **默认用户数据目录（单业务兼容）** | 固定全局优先目录（`用户显式指定 > ~/lead-hunter-data/ > 桌面/找客户台账/ > <cwd>/lead-hunter-data/`） | `my-profile.md`、`leads.json`（v3）、`leads.csv`、`reports/*.md`、`custom-channels/*.md`（可选） | ❌ 严禁提交，升级 Skill 不丢失 |
+| **多业务命名档案目录（可选）** | `<ROOT_DATA_DIR>/profiles/<slug>/`（通过 `--profile <slug>` 切换） | 每条产品线/行业独立的 `my-profile.md`、`leads.json`、`leads.csv`、`reports/*.md`、`custom-channels/*.md` | ❌ 严禁提交，避免跨行业混表 |
 
-- **路径安全校验**：`<slug>` 仅允许字母、数字、中文、下划线与连字符，严格禁止 `..` 与路径分隔符，防止目录穿越。
-- **隐私门禁**：`scripts/check-privacy.mjs` 扫描公开区是否存在常见密钥/Token、硬编码个人绝对路径、`my-profile.md` / `leads.csv` / `leads.json` 误放、以及可选本地屏蔽词表（`.local-docs/privacy-blocklist.txt`）中的私密实体。
+- **用户自定义渠道扩展槽（AI 自动踩点建卡 + 声明式 Frontmatter 驱动）**：
+  - 用户无需手写规则：只需在对话中给出一个目标网址（或站点名）与要找哪类客户，Agent 先**只读踩点 1~2 页**（探测获取模式 Mode 1~4、登录/风控情况、链接杂参、日期、噪音特征及**是否具备站内私信功能**——若无站内 DM 需走外链官网邮箱/表单，优先将 `default_source_type` 设为 `public_listing`；强验证码/纯手机封闭端直接劝退），自动起草 `<DATA_DIR>/custom-channels/<channel-slug>.md`（模板见 `references/channels/_custom-template.md`）交用户确认；
+  - 自定义渠道卡顶部支持轻量 YAML Frontmatter（零第三方依赖解析）：
+    - `channel`：唯一英文/数字/下划线标识（如 `hacker_news`、`canton_fair`）；
+    - `label`：展示在 `leads.csv`「渠道」列与报告标题中的可读中文/显示名；
+    - `mode`：所属采集模式（`mode1_public` / `mode2_serp` / `mode3_browser` / `mode4_maps`）；
+    - `default_source_type`：当写入线索未显式传 `source_type` 时自动套用的场景（`buyer_post` / `competitor_comment` / `public_listing` / `tender_notice`）；
+    - `strip_query_params`：该站特有的易变翻页/会话/追踪参数列表（如 `[page, spm, trace_id]`），`ledger.mjs` 在 URL 归一化去重与 `seen_posts` 缓存中自动剥离；
+  - `SKILL.md` 阶段 1 路由遵循：**用户 `<DATA_DIR>/custom-channels/<slug>.md` 优先 > Skill 内置 `references/channels/<slug>.md` > 触发自动踩点建卡 SOP**；
+  - `ledger.mjs channels` 可一键列出全部 10 个内置渠道 + 当前档案已建自定义渠道。
+- **隐私门禁**：`scripts/check-privacy.mjs` 扫描公开区是否存在密钥/Token、硬编码个人绝对路径、`my-profile.md` / `leads.csv` / `leads.json` 误放、以及可选本地屏蔽词表（`.local-docs/privacy-blocklist.txt`）中的私密实体。
 
 ---
 
-## 3. 端到端执行工作流（4 阶段状态机）
+## 3. 全渠道信息源获取矩阵（4 大获取模式 · 10 大内置渠道）
+
+为保持上下文轻盈，采用**渐进披露**：每次只按本次目标渠道加载 1 份攻略文件。
+
+| 获取模式 | 覆盖渠道 | 攻略文件 | 核心获取方式 | 封号/验证风险 | 默认场景类型 (`source_type`) |
+|---|---|---|---|---|---|
+| **Mode 1：免登录公开源** | **Reddit** (`reddit`) | `channels/reddit.md` | 原生免登录 `.json` / `.rss` / `site:reddit.com`；限流时切 Ego Lite 读 `old.reddit.com` | 极低 | `buyer_post` / `competitor_comment` |
+| **Mode 1：免登录公开源** | **国内公开招中标** (`tender`) | `channels/tender.md` | 中国政府采购网 `search.ccgp.gov.cn`、公共资源交易平台与搜索引擎聚合中标/采购公告 | 零 | `tender_notice` |
+| **Mode 2：外围 SERP + 富化** | **海外独立站 / 品牌官网** (`shopify` / `website`) | `channels/shopify-web.md` | Google/Bing Dorks 发现垂直品牌 + 轻量抓取首页与 `/contact` `/about` `/wholesale` 公开商务邮箱 | 零 | `public_listing` |
+| **Mode 2：外围 SERP + 极低频核验** | **LinkedIn** (`linkedin`) | `channels/linkedin.md` | 先用 `site:linkedin.com/posts` 或 `/in` 外围初筛，再精选 ≤15 页用 Ego Lite 慢速核验 | 高（严禁站内狂翻） | `buyer_post` / `public_listing` |
+| **Mode 3：强登录社媒深挖** | **小红书** (`xiaohongshu`) | `channels/xiaohongshu.md` | Ego Lite 登录工作小号，B 端场景锚词 + `section.note-item` 直取 + 纯图帖兜底 + 按帖型分流评论 | 中 | `buyer_post` / `competitor_comment` |
+| **Mode 3：强登录社媒深挖** | **Facebook** (`facebook`) | `channels/facebook.md` | Ego Lite 搜 Groups / Recent Posts，过滤巴基斯坦/南亚同行刷屏与匿名成员处理 | 中 | `buyer_post` / `competitor_comment` |
+| **Mode 3：强登录社媒深挖** | **抖音** (`douyin`) | `channels/douyin.md` | Ego Lite 登录工作小号，按近期搜高热避坑/测评视频，主抓**评论区近期询价买家**与 `sec_uid` 主页 | 中高（严格控速） | `competitor_comment` / `buyer_post` |
+| **Mode 3：外围直达 + 浏览器补充** | **知乎** (`zhihu`) | `channels/zhihu.md` | `site:zhihu.com/question` 外围直达高意向选型问答 + Ego Lite 按时间排序看近期回答与评论追问 | 低 | `buyer_post` / `competitor_comment` |
+| **Mode 3：外围初筛 + 主页 Bio** | **Instagram / TikTok** (`instagram` / `tiktok`) | `channels/instagram-tiktok.md` | 外围搜索初筛垂直品牌 + Ego Lite 核验 Bio 官网/Linktree/商务邮箱与近 90 天发帖活跃度 | 中 | `public_listing` / `competitor_comment` |
+| **Mode 4：本地商业地图** | **Google Maps** (`google_maps`) | `channels/google-maps.md` | Ego Lite 地图搜索 `<品类门店> <城市>`，提取门店名、官网、公开电话、地址与近期评价活跃度 | 低 | `public_listing` |
+| **Custom：自定义渠道** | 任意 `<slug>` | `<DATA_DIR>/custom-channels/<slug>.md`（模板见 `channels/_custom-template.md`） | 按用户自定义规则选择 Mode 1~4 | 视目标站而定 | 按规则指定 4 场景之一 |
+
+---
+
+## 4. 端到端执行工作流（4 阶段状态机）
 
 ### 阶段 0：首次建档与多业务防混表（仅当目标档案无 `my-profile.md` 时触发）
-1. 先用 `ledger.mjs profiles --dir <ROOT_DATA_DIR>` 检查已有业务档案：
-   - 若已存在另一行业的档案，而用户本次要找的是**不同产品线/行业**客户，主动建议新建独立业务档案（如 `--profile packaging` / `--profile bakery`），严禁把两套行业的线索写进同一张 `leads.csv`。
-2. 建档时参考 `templates/profile-packaging.md`（消费品供应链）或 `templates/profile-equipment.md`（商用/工业设备）的结构，一屏提出 **4 个白话短问**（用户第一句话已提供的字段自动预填）：
-   - 具体卖什么产品？（若填“包装/建材/器械/设备”等过宽大类，追问一次细分品类）
-   - 所在地、接单范围（同城/全国/出口）与体量/起订量门槛？（未提供城市时明确标出，防止话术乱约到厂看货）
-   - 允许写进话术的 2~4 条真实优势筹码？（白名单机制：未写明的不允许 AI 编造）
-   - 本次先跑哪个平台（首发精调：小红书 / Facebook）、目标抓满条数（默认 10~15 条），以及数据目录/业务档案名？
-3. Agent 自动反推出四组清单：`重点找哪类买家`、`见到直接踢掉谁（同行/二手/上游/C端）`、`高噪避坑词（不要裸搜的词）`、`真实筹码白名单`，写入白话 Markdown `my-profile.md`。
+1. 先用 `ledger.mjs profiles --dir <ROOT_DATA_DIR>` 检查已有业务档案；若换不同行业/产品线，主动建议新建独立业务档案（`--profile <slug>`）。
+2. 参考 `templates/profile-packaging.md`（消费品供应链）或 `templates/profile-equipment.md`（商用/工业设备）一屏提出 **4 个白话短问**，生成含「重点买家 / 排除黑名单 / 高噪避坑词 / 真实筹码白名单」的 `my-profile.md`。
 
-### 阶段 1：启动对齐与复利选词（每次必走，确认后再开浏览器）
-1. 读取当前档案的 `my-profile.md` 与本次渠道专属攻略（按需加载 `references/channels/xiaohongshu.md` 或 `facebook.md`）。
-2. 加载按渠道过滤的历史去重键与词库记忆（优先调用 `ledger.mjs keys --dir <ROOT_DATA_DIR> [--profile <slug>] --channel <ch>`，无 Node 环境时直接读取 `leads.csv` 链接列）。
-3. 结合 `keys` 返回的 `keyword_history`（历史高效词、连续零产出/高噪词、上轮待测建议词）生成 **3~5 组买方视角反向搜索词**（强 C 端干扰品类必须绑定「开店/商用/工作室/批量/采购/避坑」等 B 端场景锚词，严禁裸搜大词）。
-4. 向用户发送 **1 条精简对齐卡**（本次业务档案、平台、细分侧重、目标条数/时长上限、拟搜反向词预览；已说清项直接预填），用户确认或微调后再启动浏览器。
+### 阶段 1：启动对齐与复利选词（每次必走，红线 1 不可跳过）
+1. 路由并按需加载本次目标渠道攻略（优先 `<DATA_DIR>/custom-channels/<slug>.md`，其次内置 `references/channels/<slug>.md`）。
+2. 新建档案先显式执行 `ledger.mjs init`，再执行只读 `ledger.mjs keys --dir <ROOT_DATA_DIR> [--profile <slug>] --channel <ch>` 加载按渠道过滤的历史去重键与 `keyword_history`。
+3. 结合历史词库与渠道攻略生成 3~5 组买方视角反向词/检索式（社媒用买方口语反向词，外围 SERP 用 `site:` / `inurl:` 检索式，招中标用产品+中标/采购组合词）。
+4. 输出 **1 条精简「开工对齐卡」并结束本轮回复等待用户确认**（**即使用户首句已给齐产品、平台与条数，也严禁同一轮自问自答直接开跑**）。
 
-### 阶段 2：浏览器自适应探测与边逛边筛短跑（10~20 分钟）
-1. **浏览器能力解耦优先级与评论读取前置探针**：
-   - Priority 1：**Ego Lite (`ego-browser`)** — 复用单次任务 `TaskSpace`，保留用户登录态，支持完整正文与评论区滚动读取，遇登录墙或滑块调用 `task.handOff()` 移交人工；
-   - Priority 2：**宿主内置浏览器 / Chrome DevTools MCP / Playwright MCP** — 在未装 Ego Lite 的电脑上平滑接管；
-   - **评论读取能力前置校验**：社媒实战中评论截流常占真买家的 50% 以上；若探测到当前浏览器工具无法读取评论区文本（例如仅提供简化按钮快照、无法滚动评论弹窗），应在开跑前或首帖验证后**立刻坦诚提醒用户**（建议切 Ego Lite 或带 JS/DOM 能力的浏览器工具），避免盲跑空转；
-   - Priority 3：**无浏览器降级** — 仅当执行公开网页渠道时通过联网搜索/抓页兜底；若任务为小红书/Facebook 且无可用浏览器，直接坦诚告知用户前置条件并停止。
-2. **省 Token 观察策略 + 纯图求购帖兜底**：
-   - 优先通过页面精简文本/可访问性树/轻量 DOM 提取列表卡片标题、真实链接（如小红书必须带 `xsec_token=`）、正文与前 20~30 条评论；
-   - **纯封面图求购帖必截首图**：若列表标题包含明确求购/转让/开店信号，但进帖后正文 < 20 字或仅剩 `#话题` 标签，**必须截取/查看首图核对图内文字**，防止漏掉把需求写在封面图里的高意向买家。
-3. **双轨捕获与 4 条硬门槛鉴真**：
-   - 列表页跳过明显同行广告帖、二手商刷屏帖与 `seen_post_urls` 老帖缓存；优先启用平台「最新 / 半年内 / Recent」时间筛选；
-   - 进帖同时核查**发帖人**与**评论区**：**按帖型分流评论预算**——买家自发求购帖评论区多为工厂抢单，浅扫前 10~15 条即可；高热避坑/清单/KOL 案例帖再深滚 1~2 屏做评论截流。遇到 `momo`、纯表情等高频公共昵称时务必提取买家主页 `author_url`；
-   - 入池 4 条硬门槛：① 原文明确求购/痛点证据原句（短评论须拼上原帖标题上下文）；② 至少一个真实可直达链接（原帖 URL 或买家主页 URL）；③ **90 天（3 个月）时效门禁**——`buyer_post` 卡发帖时间，`competitor_comment` 卡该条评论自身发布时间；④ 非同行/C 端黑名单且不在历史去重集中。
-4. **即时落盘 + 质检修复 + 已扫帖缓存 + 止损护栏**：
-   - 每命中 1~3 条真买家，按 `references/outreach-rules.md` 生成差异化去硬广草稿并立即调用 `ledger.mjs append` 落盘；
-   - 关注 `append` 返回的 `warnings`（敏感词、模板腔、私信高相似度、短证据缺上下文、公共昵称缺主页），如有明显问题当场微调；
-   - 对已确认属于同行广告、纯 C 端或全员超期的帖子，顺手调用 `ledger.mjs mark-seen` 记入老帖缓存；
-   - 满足任一条件即停止：**抓满目标条数** / **达到时长上限（默认 15~20 分钟）** / **连续 2 组词空跑或高频风控验证**。
+### 阶段 2：按模式自适应采集与边逛边筛短跑
+1. **能力按模式路由**：
+   - Mode 1（Reddit JSON/RSS、公开招中标）与 Mode 2 外围初筛（Shopify/官网/LinkedIn SERP/知乎外围）：**优先用免登录轻量网络请求 / Web Search / Web Fetch，零封号风险且无需浏览器即可启动**，仅在遇限流、JS 渲染或需深看评论/Bio 时升级至 Ego Lite；
+   - Mode 3/4（小红书/Facebook/抖音/Google Maps）：按 `references/browser-sop.md` 优先 Ego Lite（临时脚本放系统临时目录覆写复用、收工清理），无浏览器工具时坦诚停止绝不编造。
+2. **4 条硬门槛鉴真 + 即时落盘**：
+   - 原文/官网/标讯明确证据 + 至少一个真实直达链接 + 默认 90 天时效门禁（官网/地图若无发布日则核近期活跃度/评价日）+ 非同行/黑名单与防误杀去重；
+   - **严禁攒满全部目标条数才写盘**：每确认 1~2 条真买家即调用 `ledger.mjs append` 落盘并检查 `warnings`；排除帖调用 `mark-seen`。
 
-### 阶段 3：收工复盘、原生出报与跟进闭环
-- 调用 `ledger.mjs report --dir <ROOT_DATA_DIR> [--profile <slug>] --channel <ch> --run-id <id> [--summary-file <summary.json>]` 一步同步更新两份产物并持久化本轮 `runs` 复盘数据：
-  1. **`leads.csv`**（UTF-8 BOM，Excel / WPS 双击不乱码）：累计去重总表，默认 `跟进状态 = 待联系`，每次写入前先回读保留用户手改的 `跟进状态` 与 `备注`；若检测到 Excel 正占用文件（`EBUSY/EPERM`），安全写入 `leads.json` 并导出 `leads.pending.csv` 提示关表后 `sync`，绝不丢数据；
-  2. **`reports/YYYY-MM-DD-<channel>.md`**：本次新增线索精选清单（按 A → B 排序，带可点击链接、代码块草稿、小红书 `xsec_token` 失效回退提示，以及由 `runs` 元数据原生渲染的「本轮巡航复盘」区块）。
-- 不自动在浏览器批量弹出新标签页，仅在聊天窗口输出极简战报与文件路径。
-- **复盘优化闭环**：支持 `ledger.mjs invalid` 导出被标为 `无效` 的记录反向收紧画像，支持 `ledger.mjs stats` 查看全盘状态与高效词排行。
+### 阶段 3：原生复盘出报与跟进闭环
+- 一步运行 `ledger.mjs report --dir <ROOT_DATA_DIR> [--profile <slug>] --channel <ch> --run-id <id> --summary-file <summary.json>`：更新 UTF-8 BOM `leads.csv`（保留用户手改状态与备注 + `EBUSY` 占锁降级写 `leads.pending.csv`）并输出带原生「本轮巡航复盘」的 `reports/YYYY-MM-DD-<channel>.md`。
 
 ---
 
-## 4. `scripts/ledger.mjs` 确定性引擎与 CLI 规格（v0.3）
+## 5. `scripts/ledger.mjs` 确定性引擎与 CLI 规格（v0.4）
 
-零外部依赖（仅用 `node:fs`、`node:path`、`node:url`），兼容 Node.js 18+。
+零外部依赖（仅用 `node:fs`、`node:path`、`node:url`），兼容 Node.js 18+，向后 100% 兼容 v2/v3 台账与 17 列 CSV。
 
-### 4.1 多维联合去重（防同名误杀）与 90 天防过期硬门禁
-- **四道精确判重**（同渠道下命中任一条即判为重复）：
-  1. `dedup_key` 相同；
-  2. 双方均有合法 `author_url` 且归一化相同（跨帖识别同一买家）；
-  3. **仅当至少一方缺少 `author_url` 时**：`post_url` 归一化相同 **且** `buyer_name` 归一化相同；
-  4. **仅当至少一方缺少 `author_url` 时**：非占位/非公共通用名的精确 `buyer_name` 相同（按 Unicode 字形数 ≥ 2、排除纯表情/符号及 `momo`、`小红薯`、`已注销`、`Anonymous member`、`Facebook user` 等高频通用名；若旧记录缺少 `author_url` 而新候选携带有效 `author_url`，顺手回填 `author_url` 且保留原 `dedup_key` 以保护 CSV 手改状态映射）。
-  - **关键保护**：若双方均携带了**不同的有效 `author_url`**，则明确属于两个不同账号，**绝不因同名（如两个 `momo`、两个 `😴` 或同名店主）触发误杀**！
-- **URL 归一化规则**：
-  - 小红书 `/explore/<id>`、`/search_result/<id>` 与 `/discovery/item/<id>` 统一规整为 `xiaohongshu.com/explore/<id>`，同时保留 `/user/profile/<id>` 主路径，剥离 `xsec_token`、`xsec_source`、`spm`、`utm_*` 仅用于去重键与老帖缓存；原始带 `xsec_token=` 链接完整保留在展示字段 `post_url` 中。
-  - 保留 Facebook `/groups/<gid>/posts/<pid>`、`/permalink/<pid>`、`story_fbid`、`id`，剥离 `fbclid`、`__cft__*`、`__tn__`。
-- **90 天（3 个月）代码级防过期拦截**：
-  - 支持绝对日期与中英文相对时间解析；`append` 默认 `max_age_days = 90`（`--max-age-days 0` 关闭），超期直接代码层拒收并计入 `expired`。
+### 5.1 全渠道 URL 归一化与精准防误杀去重
+- **多渠道 URL 归一化**：
+  - **小红书**：`/explore/<id>`、`/search_result/<id>`、`/discovery/item/<id>` 统一规整为 `xiaohongshu.com/explore/<id>`；剥离 `xsec_token`、`xsec_source` 等易变参数（原展示链接保留 `xsec_token=`）；
+  - **Facebook**：保留 `/groups/<gid>/posts/<pid>`、`/permalink/<pid>`、`story_fbid`、`id`，剥离 `fbclid`、`__cft__*`、`__tn__`；
+  - **Reddit**：`old.reddit.com` / `np.reddit.com` 归一化为 `reddit.com`，剥离 `.json`/`.rss`，`/r/<sub>/comments/<id>/<slug>` 规整为 `/r/<sub>/comments/<id>`，`/u/<name>` 规整为 `/user/<name>`；
+  - **抖音 / TikTok / Instagram / LinkedIn / 知乎 / Shopify 官网**：剥离各平台追踪参数（`enter_from`、`from_gid`、`is_from_webapp`、`sender_device`、`igsh`、`igshid`、`trk`、`trkInfo`、`lipi`、`lici`、`srsltid`、`gclid`、`variant` 等），保留核心实体标识（如抖音 `modal_id`、知乎 `question`/`answer`）；
+  - **Google Maps**：剥离易变的 `@lat,lng,zoom` 视口坐标段，保留 `/maps/place/<name>` 或 `cid` / `place_id`。
+- **四道防误杀判重**：同渠道内 `dedup_key`、`author_url`、以及仅当至少一方缺少 `author_url` 时的 `post_and_name` 与非通用 `buyer_name`（屏蔽 `momo`、`😴`、`Anonymous member`、`Facebook user` 等；双方有不同有效 `author_url` 时绝不按昵称误杀）。
 
-### 4.2 非阻断代码级质检（Draft & Context Lint Warnings）
-`append` 在不丢弃合法线索的前提下，对每条通过硬门槛的线索与整批结果返回 `warnings`：
-1. `xhs_comment_banned_word`：中文 `buyer_post` 的 `public_reply_draft` 含吞评高危引流/硬广词（`加V/vx/微信/私我/滴我/源头厂家直供/全网最低价/欢迎询价/工厂直销` 等）；
-2. `fb_spam_template`：英文草稿含垃圾开发信模板腔（`Dear Sir/Madam`、`leading manufacturer in China`、`high quality, competitive price`、`WhatsApp me for best rate` 等）；
-3. `dm_too_similar`：同批次或与同渠道近期记录的 `dm_draft` 字符 3-gram Jaccard 相似度 `>= 0.55`，提醒差异化改写防平台相似私信风控；
-4. `short_contextless_evidence`：`competitor_comment` 的 `evidence_quote` 过短（< 14 字）且缺少原帖主题上下文（如未用 `《...》` 或 `[...]` 标明原帖话题）；
-5. `generic_name_missing_author_url`：买家昵称为公共/占位名（如 `momo`、`😴`）却未采集 `author_url`，提醒补录主页防 `xsec_token` 过期后失联。
+### 5.2 四场景分流（`source_type`）与报告草稿标签
+| `source_type` | CSV 中文标签 | `public_reply_draft` 规则 | 报告中 `dm_draft` 区块标题 | 典型渠道 |
+|---|---|---|---|---|
+| `buyer_post` | `自发求购` | 生成 1~2 句无硬广软回复 | `1 对 1 私信草稿` | 小红书 / FB / Reddit / 知乎 / LinkedIn 求购帖 |
+| `competitor_comment` | `评论截流` | 强制填 `非本人主帖评论区勿留评` | `1 对 1 私信草稿` | 小红书 / FB / 抖音 / 知乎 / Reddit 评论截流 |
+| `public_listing` | `官网/名录建联` | 强制填 `非帖文渠道无需评论` | `冷邮件 / 主动建联破冰草稿` | 海外独立站 / 品牌官网 / Google Maps / LinkedIn 主页 / IG & TikTok Bio |
+| `tender_notice` | `招中标公告` | 强制填 `招中标公告无需评论` | `招中标电联 / 商务对接破冰草稿` | 中国政府采购网 / 公共资源交易平台 / 招标公告 |
 
-### 4.3 Windows Excel/WPS 占锁安全与状态保留
-- 每次 `append` / `report` / `sync` 前先回读 `leads.csv` 中用户手改的 `跟进状态` 与 `备注` 同步回 `leads.json`；
-- `leads.json` 采用临时文件 + `renameSync` 原子写盘，避免中途损坏；
-- 写 `leads.csv` 若遇到 `EBUSY` / `EPERM` / `EACCES`（常见于 Windows Excel 正在打开表格），降级写入 `leads.pending.csv` 并返回 `csv_locked: true` 与提示，用户关闭 Excel 后跑 `ledger.mjs sync` 即可无损回刷。
+### 5.3 非阻断代码级质检（Draft & Context Lint Warnings）
+1. `xhs_comment_banned_word`：中文 `buyer_post` 公开评论含吞评高危引流/硬广词；
+2. `reddit_self_promo_comment`：Reddit `buyer_post` 公开评论含直接自推/引流词（`DM me`、`check my profile`、`we are a manufacturer`、`our factory`、`whatsapp` 等），易被版主秒删封号；
+3. `fb_spam_template`：英文草稿含中式垃圾开发信模板腔（`Dear Sir/Madam`、`leading manufacturer in China`、`high quality, competitive price` 等）；
+4. `cold_email_too_long`：英文主动建联/社媒 DM 超过 140 英文词，提醒精简至 40~100 词提升回复率；
+5. `dm_too_similar`：同渠道同批/近期 `dm_draft` 字符 3-gram Jaccard 相似度 `>= 0.55`；
+6. `short_contextless_evidence`：`competitor_comment` 短证据（< 14 字）未带原帖主题前缀；
+7. `generic_name_missing_author_url`：高频公共/占位昵称缺失 `author_url`。
 
-### 4.4 `runs` 巡航日志与词库复利（`schema_version: 3`）
-- `leads.json` 新增 `runs` 数组，记录每次巡航的 `run_id`、渠道、浏览器模式、搜索词表现、漏斗统计、生态观察与下轮建议词；
-- `keys --channel <ch>` 默认按渠道过滤，限制 `seen_post_urls` 返回条数（默认最近 200 条，防上下文膨胀），并返回 `keyword_history`（高效词、零产出词、待测建议词）。
-
-### 4.5 CLI 子命令一览
-所有数据子命令均支持 `--dir <rootDir> [--profile <slug>]`：
-- `profiles --dir <rootDir>`：列出默认目录与 `profiles/` 下全部业务档案及其统计；
-- `schema`：输出 `append`、`mark-seen` 与 `summary.json` 的标准 JSON 字段模板，供 Agent 零翻源码直接构造入参；
-- `init`：初始化目标档案目录与空台账（新建档案时显式调用）；
-- `keys [--channel <ch>] [--seen-limit 200]`：纯只读输出按渠道过滤的去重键、买家名、已抓 URL、老帖缓存与 `keyword_history`（不会副作用新建空目录）；
-- `append (--file <batch.json> | --stdin) [--max-age-days 90] [--channel <ch>] [--run-id <id>]`：硬门槛校验 + 90 天拦截 + 四道防误杀去重 + 质检 `warnings` + 安全写盘；
-- `mark-seen --channel <ch> (--url <url> [--reason <text>] | --file <urls.json> | --stdin)`：写入已排查跳过老帖缓存；
-- `record-run (--file <summary.json> | --stdin)`：独立记录本轮巡航复盘与词库表现；
-- `report --channel <ch> [--run-id <id>] [--date YYYY-MM-DD] [--summary-file <summary.json>]`：生成带原生复盘区的 Markdown 清单（同日重名自动递增编号不覆盖）；
-- `sync`：将 `leads.json` 与 `leads.csv` 重新双向对齐同步（解决 Excel 占锁后的 pending 合并）；
-- `stats [--channel <ch>]`：输出台账总览（渠道/等级/状态分布、巡航轮次、高效词排行）；
-- `invalid`：导出标为 `无效` 的线索供复盘优化 `my-profile.md`。
-
----
-
-## 5. 场景智能与反同质化去硬广话术规范
-
-详见 `skills/lead-hunter/references/outreach-rules.md`，核心硬约束：
-1. **场景分流**：
-   - `buyer_post`（买家自发求助/避坑/筹备帖）：同时输出「公开评论区软回复（1~2 句，零违禁硬广词）」+「1 对 1 私信草稿」；
-   - `competitor_comment`（在同行帖、KOL 推广帖或他人求助帖评论区抓到的买家）：**仅输出「1 对 1 私信草稿」**，评论软回复列固定留空并标注 `非本人主帖评论区勿留评`。
-2. **筹码白名单 + 地理约束校验**：只能引用 `my-profile.md` 明确写出的优势；强地理依赖筹码（如“到厂现场看货试机”）在画像未写明城市或买家明显跨省异地时，不生硬硬推，优先切入线上配置思路或实拍参考。
-3. **同批次反同质化防风控**：同批次多条私信禁止套用同一句式模板，至少错开 3 种切入结构，每条仅挑 1~2 个最贴合对方痛点的白名单筹码，规避平台相似私信限流。
-4. **跨语种适配**：小红书走自然克制的业内熟人口吻（严禁吞评高危词）；Facebook 走简短地道的英文 B2B 口语（2~4 句，严禁垃圾开发信模板腔）。
+### 5.4 CLI 子命令一览
+所有数据子命令支持 `--dir <rootDir> [--profile <slug>]`：
+- `profiles` / `channels` / `schema` / `init` / `keys [--channel <ch>] [--seen-limit 200]` / `append` / `mark-seen` / `record-run` / `report [--summary-file <json>]` / `sync` / `stats` / `invalid`。
