@@ -11,10 +11,13 @@ import {
   COMPETITOR_NO_COMMENT_NOTE,
   CSV_BOM,
   NON_POST_NO_COMMENT_NOTE,
+  RETRO_INVALID_THRESHOLD,
+  RETRO_RUN_THRESHOLD,
   TENDER_NO_COMMENT_NOTE,
   appendLeads,
   canonicalizeUrl,
   computeDedupKey,
+  computeRetroStatus,
   computeTextSimilarity,
   generateReport,
   getDedupKeys,
@@ -29,6 +32,7 @@ import {
   loadCustomChannels,
   loadLeads,
   loadStore,
+  markRetro,
   markSeenPosts,
   normalizeChannel,
   parseCsv,
@@ -44,15 +48,24 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SKILL_ROOT = path.join(REPO_ROOT, 'skills', 'lead-hunter');
+const RETRO_SKILL_ROOT = path.join(REPO_ROOT, 'skills', 'workflow-retro');
 const LEDGER_CLI = path.join(SKILL_ROOT, 'scripts', 'ledger.mjs');
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'lead-hunter-test-'));
 }
 
-test('Skill bundle has valid SKILL.md v0.4 frontmatter and all required channel references & templates', () => {
+test('Skill bundle has valid v0.5 frontmatter for lead-hunter and workflow-retro with all required files', () => {
   const skillMd = fs.readFileSync(path.join(SKILL_ROOT, 'SKILL.md'), 'utf8');
-  assert.match(skillMd, /^---\r?\n[\s\S]*?name:\s*lead-hunter[\s\S]*?version:\s*0\.4\.0/);
+  assert.match(skillMd, /^---\r?\n[\s\S]*?name:\s*lead-hunter[\s\S]*?version:\s*0\.5\.0/);
+  assert.match(skillMd, /workflow-retro/);
+  assert.match(skillMd, /learnings\.md/);
+
+  const retroSkillMd = fs.readFileSync(path.join(RETRO_SKILL_ROOT, 'SKILL.md'), 'utf8');
+  assert.match(retroSkillMd, /^---\r?\n[\s\S]*?name:\s*workflow-retro[\s\S]*?version:\s*0\.5\.0/);
+  assert.match(retroSkillMd, /本次提炼清单/);
+  assert.match(retroSkillMd, /mark-retro/);
+  assert.equal(fs.existsSync(path.join(RETRO_SKILL_ROOT, 'templates/learnings-template.md')), true);
 
   const requiredFiles = [
     'SKILL.md',
@@ -1009,6 +1022,98 @@ strip_query_params: [page, trace_id, from_list]
     const md = fs.readFileSync(rep.report_path, 'utf8');
     assert.match(md, /# 寻客清单 · 2026-12-19 · 广交会展商名录/);
     assert.match(md, /\*\*冷邮件 \/ 主动建联破冰草稿：\*\*/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Cross-session workflow-retro trigger fires at 5 runs or 5 invalid leads and resets cleanly via mark-retro CLI', () => {
+  assert.equal(RETRO_RUN_THRESHOLD, 5);
+  assert.equal(RETRO_INVALID_THRESHOLD, 5);
+
+  const tmp = makeTempDir();
+  try {
+    initLedger(tmp);
+
+    // Record 4 runs -> not yet suggested
+    for (let i = 1; i <= 4; i += 1) {
+      recordRun(tmp, {
+        run_id: `run-${i}`,
+        date: '2026-12-26',
+        channel: 'xiaohongshu',
+        keywords: [{ term: `词${i}`, scanned: 20, added: 1 }],
+      });
+    }
+    const keysBefore = getDedupKeys(tmp, { channel: 'xiaohongshu' });
+    assert.equal(keysBefore.runs_since_last_retro, 4);
+    assert.equal(keysBefore.retro_suggested, false);
+
+    // 5th run triggers retro_suggested across keys, stats, and report markdown
+    recordRun(tmp, {
+      run_id: 'run-5',
+      date: '2026-12-26',
+      channel: 'xiaohongshu',
+      keywords: [{ term: '词5', scanned: 20, added: 2 }],
+    });
+    const keysAt5 = getDedupKeys(tmp, { channel: 'xiaohongshu' });
+    assert.equal(keysAt5.runs_since_last_retro, 5);
+    assert.equal(keysAt5.retro_suggested, true);
+    assert.equal(keysAt5.retro_reasons.length, 1);
+
+    const statsAt5 = getLedgerStats(tmp);
+    assert.equal(statsAt5.retro_suggested, true);
+    assert.equal(statsAt5.retro_status.runs_since_last_retro, 5);
+
+    const rep = generateReport(tmp, { channel: 'xiaohongshu', runId: 'run-5', date: '2026-12-26' });
+    assert.equal(rep.retro_suggested, true);
+    const repMd = fs.readFileSync(rep.report_path, 'utf8');
+    assert.match(repMd, /复盘提醒.*workflow-retro/);
+
+    // mark-retro via CLI resets the counter without touching leads.csv
+    const retroCli = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [LEDGER_CLI, 'mark-retro', '--dir', tmp, '--note', '沉淀前5轮小红书提速经验'],
+        { encoding: 'utf8' },
+      ),
+    );
+    assert.equal(retroCli.marked, true);
+    assert.equal(retroCli.retro.retro_count, 1);
+    assert.equal(retroCli.retro.last_note, '沉淀前5轮小红书提速经验');
+    assert.equal(retroCli.retro_status.retro_suggested, false);
+    assert.equal(retroCli.retro_status.runs_since_last_retro, 0);
+
+    // 5 new invalid leads should also trigger retro_suggested independently
+    const invalidBatch = Array.from({ length: 5 }, (_, idx) => ({
+      channel: 'xiaohongshu',
+      buyer_name: `误伤测试买家${idx + 1}`,
+      evidence_quote: `求小批量包装定制厂家推荐 ${idx + 1}`,
+      post_url: `https://www.xiaohongshu.com/explore/6b000000000000000000000${idx + 1}?xsec_token=INV${idx}`,
+      author_url: `https://www.xiaohongshu.com/user/profile/5f000000000000000000000${idx + 1}`,
+      status: '无效',
+      notes: '同行伪装',
+    }));
+    appendLeads(tmp, invalidBatch);
+
+    const afterInvalid = getLedgerStats(tmp);
+    assert.equal(afterInvalid.retro_suggested, true);
+    assert.equal(afterInvalid.retro_status.unreviewed_invalid_count, 5);
+
+    // markRetro snapshots reviewed invalid keys so those 5 don't re-trigger
+    const secondRetro = markRetro(tmp, { note: '已把5条误伤特征补入画像黑名单' });
+    assert.equal(secondRetro.retro.retro_count, 2);
+    assert.equal(secondRetro.retro_status.unreviewed_invalid_count, 0);
+    assert.equal(secondRetro.retro_status.retro_suggested, false);
+
+    // Verify computeRetroStatus works safely on legacy null retro metadata
+    const legacyCheck = computeRetroStatus([], [], null);
+    assert.equal(legacyCheck.retro_suggested, false);
+    assert.equal(legacyCheck.retro_count, 0);
+
+    // Profile listing reports has_learnings_md accurately
+    fs.writeFileSync(path.join(tmp, 'learnings.md'), '# 执行经验\n', 'utf8');
+    const listed = listProfiles(tmp);
+    assert.equal(listed.profiles[0].has_learnings_md, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

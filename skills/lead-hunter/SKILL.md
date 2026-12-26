@@ -5,7 +5,7 @@ display_name_en: Lead Hunter
 description: 通用全渠道 B2B 自动寻客与线索去重技能。支持小红书、Facebook、Reddit、海外独立站(Shopify/官网)、国内招中标公告、抖音、LinkedIn、Google Maps、知乎、Instagram/TikTok 及用户自定义渠道。自动筛除同行广告与纯 C 端、沉淀去重台账、生成差异化去硬广破冰草稿（私信/冷邮件/电联），并支持多业务档案隔离与画像复盘。遵循「先对齐再开工 → 边逛边筛即时落盘 → 原生复盘交付」，只读不写、绝不自动群发。
 description_zh: 通用全渠道 B2B 自动寻客技能：支持多业务档案与自定义渠道扩展，覆盖国内外社媒、公开招中标、海外独立站与地图名录，即时写入去重 CSV 台账与原生复盘 Markdown 清单。
 description_en: Portable omni-channel B2B lead-hunting skill with multi-profile isolation, custom channel extensibility, pre-run alignment, 4 acquisition modes (public feeds, SERP+enrichment, social cruising, local maps), deduplicated CSV ledger with draft lint, and natural outreach drafts.
-version: 0.4.0
+version: 0.5.0
 ---
 
 # Lead Hunter — 通用全渠道 Agent 自动寻客 SOP
@@ -63,6 +63,7 @@ version: 0.4.0
 
 1. **渐进披露加载参考文档（每次仅加载本次目标渠道的 1 份攻略，严禁把所有渠道全读进来！）**：
    - 读取当前档案的 `my-profile.md`、`references/browser-sop.md` 与 `references/outreach-rules.md`；
+   - **优先加载本地经验**：若 `<DATA_DIR>/learnings.md` 存在，一并读取（其中的提速捷径、防坑与规则修正对当前宿主与业务具有最高优先级）；
    - **渠道攻略路由优先级**：
      1. 若用户目录存在 `<DATA_DIR>/custom-channels/<channel>.md` → **优先加载用户自定义渠道卡**；
      2. 否则按本次渠道加载对应 1 份内置攻略：
@@ -128,10 +129,14 @@ version: 0.4.0
    - 自动将复盘写入 `leads.json` 的 `runs`（供下次词库复利），输出 `reports/YYYY-MM-DD-<channel>.md` 并更新 UTF-8 BOM `leads.csv`（保留用户手改的 `跟进状态` 和 `备注`）。
 2. **聊天窗口输出极简战报**（8~12 行内）：业务档案 + 渠道 + 实际搜索词 + 漏斗数 + 净新增数（A/B 级）+ 异常提醒 + 可点击文件路径（`leads.csv` 与本次 `reports/...md`）。
 
+### 复盘与防遗忘触发规则（联动 `workflow-retro`）
+- **按轮次 / 线索量触发**：每完成 **5 次**完整的获客闭环（或 `ledger.mjs` 返回 `retro_suggested: true`，或本会话已连续处理超过 **20 个**目标线索）时，暂停下一步，主动提醒用户：**“当前已积累较多执行经验，是否立即调用 `workflow-retro` 提炼并落盘？”**
+- **按异常 / 捷径触发**：在本次会话中连续遇到 **2 次以上**同类报错、反爬拦截，或摸索出了明显更快的新路径，在解决完当前步骤后，立刻提醒调用 `workflow-retro`。
+
 ### 可选闭环命令
 - **列出内置与当前档案已建自定义渠道**：`ledger.mjs channels --dir "<ROOT_DATA_DIR>" [--profile <slug>]`
-- **按 `无效` 标记反向优化画像**：`ledger.mjs invalid --dir "<ROOT_DATA_DIR>" [--profile <slug>]`
-- **查看累计台账与高效词排行**：`ledger.mjs stats --dir "<ROOT_DATA_DIR>" [--profile <slug>] [--channel <ch>]`
+- **查看累计台账、高效词与复盘提醒状态**：`ledger.mjs stats --dir "<ROOT_DATA_DIR>" [--profile <slug>] [--channel <ch>]`
+- **查看标为 `无效` 的线索（或交由 `workflow-retro` 统一复盘）**：`ledger.mjs invalid --dir "<ROOT_DATA_DIR>" [--profile <slug>]`
 - **解除 Excel 占锁后的 pending 同步**：`ledger.mjs sync --dir "<ROOT_DATA_DIR>" [--profile <slug>]`
 
 ---

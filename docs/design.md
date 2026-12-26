@@ -1,4 +1,4 @@
-# Lead Hunter Skill — 产品与架构设计规格（v0.4）
+# Lead Hunter Skill — 产品与架构设计规格（v0.5）
 
 > **设计原则**：Doc-First、Agent-Native、零重型依赖、工具解耦、公私物理隔离、全渠道可插拔、合规只读、越跑越准。
 
@@ -25,9 +25,9 @@ Skill 代码本体与用户私有数据**严格物理分离**，并支持**多�
 
 | 层次 | 目录位置 | 内容 | 是否进入公开仓库 |
 |---|---|---|---|
-| **Skill 程序本体** | `skills/lead-hunter/`（或宿主全局技能目录） | `SKILL.md`、`references/channels/*.md`、`templates/`、`scripts/ledger.mjs` | ✅ 100% 通用脱敏，可公开分发 |
-| **默认用户数据目录（单业务兼容）** | 固定全局优先目录（`用户显式指定 > ~/lead-hunter-data/ > 桌面/找客户台账/ > <cwd>/lead-hunter-data/`） | `my-profile.md`、`leads.json`（v3）、`leads.csv`、`reports/*.md`、`custom-channels/*.md`（可选） | ❌ 严禁提交，升级 Skill 不丢失 |
-| **多业务命名档案目录（可选）** | `<ROOT_DATA_DIR>/profiles/<slug>/`（通过 `--profile <slug>` 切换） | 每条产品线/行业独立的 `my-profile.md`、`leads.json`、`leads.csv`、`reports/*.md`、`custom-channels/*.md` | ❌ 严禁提交，避免跨行业混表 |
+| **Skill 程序本体（双技能包）** | `skills/lead-hunter/` + `skills/workflow-retro/`（或宿主全局技能目录） | 寻客执行 SOP（`lead-hunter`）与独立复盘进化 SOP（`workflow-retro`），按需渐进加载 | ✅ 100% 通用脱敏，可公开分发 |
+| **默认用户数据目录（单业务兼容）** | 固定全局优先目录（`用户显式指定 > ~/lead-hunter-data/ > 桌面/找客户台账/ > <cwd>/lead-hunter-data/`） | `my-profile.md`、`learnings.md`（执行经验）、`leads.json`（v3）、`leads.csv`、`reports/*.md`、`custom-channels/*.md`（可选） | ❌ 严禁提交，升级 Skill 不丢失 |
+| **多业务命名档案目录（可选）** | `<ROOT_DATA_DIR>/profiles/<slug>/`（通过 `--profile <slug>` 切换） | 每条产品线/行业独立的 `my-profile.md`、`learnings.md`、`leads.json`、`leads.csv`、`reports/*.md`、`custom-channels/*.md` | ❌ 严禁提交，避免跨行业混表 |
 
 - **用户自定义渠道扩展槽（AI 自动踩点建卡 + 声明式 Frontmatter 驱动）**：
   - 用户无需手写规则：只需在对话中给出一个目标网址（或站点名）与要找哪类客户，Agent 先**只读踩点 1~2 页**（探测获取模式 Mode 1~4、登录/风控情况、链接杂参、日期、噪音特征及**是否具备站内私信功能**——若无站内 DM 需走外链官网邮箱/表单，优先将 `default_source_type` 设为 `public_listing`；强验证码/纯手机封闭端直接劝退），自动起草 `<DATA_DIR>/custom-channels/<channel-slug>.md`（模板见 `references/channels/_custom-template.md`）交用户确认；
@@ -39,7 +39,7 @@ Skill 代码本体与用户私有数据**严格物理分离**，并支持**多�
     - `strip_query_params`：该站特有的易变翻页/会话/追踪参数列表（如 `[page, spm, trace_id]`），`ledger.mjs` 在 URL 归一化去重与 `seen_posts` 缓存中自动剥离；
   - `SKILL.md` 阶段 1 路由遵循：**用户 `<DATA_DIR>/custom-channels/<slug>.md` 优先 > Skill 内置 `references/channels/<slug>.md` > 触发自动踩点建卡 SOP**；
   - `ledger.mjs channels` 可一键列出全部 10 个内置渠道 + 当前档案已建自定义渠道。
-- **隐私门禁**：`scripts/check-privacy.mjs` 扫描公开区是否存在密钥/Token、硬编码个人绝对路径、`my-profile.md` / `leads.csv` / `leads.json` 误放、以及可选本地屏蔽词表（`.local-docs/privacy-blocklist.txt`）中的私密实体。
+- **隐私门禁**：`scripts/check-privacy.mjs` 扫描公开区是否存在密钥/Token、硬编码个人绝对路径、`my-profile.md` / `learnings.md` / `leads.csv` / `leads.json` 误放、以及可选本地屏蔽词表（`.local-docs/privacy-blocklist.txt`）中的私密实体。
 
 ---
 
@@ -70,7 +70,7 @@ Skill 代码本体与用户私有数据**严格物理分离**，并支持**多�
 2. 参考 `templates/profile-packaging.md`（消费品供应链）或 `templates/profile-equipment.md`（商用/工业设备）一屏提出 **4 个白话短问**，生成含「重点买家 / 排除黑名单 / 高噪避坑词 / 真实筹码白名单」的 `my-profile.md`。
 
 ### 阶段 1：启动对齐与复利选词（每次必走，红线 1 不可跳过）
-1. 路由并按需加载本次目标渠道攻略（优先 `<DATA_DIR>/custom-channels/<slug>.md`，其次内置 `references/channels/<slug>.md`）。
+1. 路由并按需加载本次目标渠道攻略（优先 `<DATA_DIR>/custom-channels/<slug>.md`，其次内置 `references/channels/<slug>.md`）；若 `<DATA_DIR>/learnings.md` 存在，一并加载作为本机最高优先级的本地提速与防坑规则。
 2. 新建档案先显式执行 `ledger.mjs init`，再执行只读 `ledger.mjs keys --dir <ROOT_DATA_DIR> [--profile <slug>] --channel <ch>` 加载按渠道过滤的历史去重键与 `keyword_history`。
 3. 结合历史词库与渠道攻略生成 3~5 组买方视角反向词/检索式（社媒用买方口语反向词，外围 SERP 用 `site:` / `inurl:` 检索式，招中标用产品+中标/采购组合词）。
 4. 输出 **1 条精简「开工对齐卡」并结束本轮回复等待用户确认**（**即使用户首句已给齐产品、平台与条数，也严禁同一轮自问自答直接开跑**）。
@@ -88,7 +88,7 @@ Skill 代码本体与用户私有数据**严格物理分离**，并支持**多�
 
 ---
 
-## 5. `scripts/ledger.mjs` 确定性引擎与 CLI 规格（v0.4）
+## 5. `scripts/ledger.mjs` 确定性引擎与 CLI 规格（v0.5）
 
 零外部依赖（仅用 `node:fs`、`node:path`、`node:url`），兼容 Node.js 18+，向后 100% 兼容 v2/v3 台账与 17 列 CSV。
 
@@ -120,4 +120,33 @@ Skill 代码本体与用户私有数据**严格物理分离**，并支持**多�
 
 ### 5.4 CLI 子命令一览
 所有数据子命令支持 `--dir <rootDir> [--profile <slug>]`：
-- `profiles` / `channels` / `schema` / `init` / `keys [--channel <ch>] [--seen-limit 200]` / `append` / `mark-seen` / `record-run` / `report [--summary-file <json>]` / `sync` / `stats` / `invalid`。
+- `profiles` / `channels` / `schema` / `init` / `keys [--channel <ch>] [--seen-limit 200]` / `append` / `mark-seen` / `record-run` / `report [--summary-file <json>]` / `sync` / `stats` / `invalid` / `mark-retro [--note <text>]`。
+
+---
+
+## 6. 联动复盘与自我迭代子技能（`workflow-retro`）
+
+将“业务执行（`lead-hunter`）”与“经验提炼（`workflow-retro`）”拆分为独立 Skill，平时寻客不加载复盘规则，达到触发条件或会话收尾时按需激活：
+
+### 6.1 双轨防遗忘触发机制
+1. **跨会话确定性硬计数（`ledger.mjs` 驱动）**：
+   - `leads.json` 记录 `retro` 元数据：`{ last_retro_at, last_retro_runs_count, last_retro_invalid_keys, retro_count, last_note }`（向后兼容无该字段的旧台账）；
+   - `keys` / `stats` / `report` 自动计算 `runs_since_last_retro`（距离上次复盘的新增巡航轮次）与 `unreviewed_invalid_count`（用户新标为 `无效` 且尚未复盘的线索数）；
+   - 当 **`runs_since_last_retro >= 5`** 或 **`unreviewed_invalid_count >= 5`** 时返回 `retro_suggested: true` 与具体 `retro_reasons`，驱动 `lead-hunter` 主动暂停并提醒调用 `workflow-retro`。
+2. **会话内实时软触发（`lead-hunter` 末尾 2 行提醒）**：
+   - 本会话累计处理超过 **20 个目标线索**，或完成 **5 次完整获客闭环**；
+   - 连续遇到 **2 次以上同类报错/反爬拦截**，或摸索出明显更快的新路径时，解决当前步骤后立即提醒调用 `workflow-retro`。
+
+### 6.2 三层隔离落盘与硬约束
+1. **仅提取跨会话增量经验（拒绝一次性流水）**：围绕 3 个维度（仅写有变化的项）：**提速捷径** / **踩坑与规避** / **规则修正**；每条严格 **1~2 句话**并带 `(YYYY-MM-DD)` 日期戳。
+2. **三层物理隔离落盘（绝不污染 Skill 安装目录）**：
+   - 执行捷径、宿主/浏览器防坑、反爬规律、规则修正 → 写入 `<DATA_DIR>/learnings.md`；
+   - 行业黑名单新增、高噪词剔除（含 `ledger.mjs invalid` 证据）→ 提案更新 `<DATA_DIR>/my-profile.md`（或自定义渠道卡 `<DATA_DIR>/custom-channels/<slug>.md`）；
+   - 通用 SOP 源码改进 → 普通使用仅记入 `learnings.md` 覆盖生效，绝不直接改写全局已安装的 Skill 目录（除非用户明确处于源码仓库开发中并同意修改）。
+3. **冲突直替 + 容量封顶**：
+   - 新规则与旧规则冲突时**直接替换旧条目**，严禁叠加废话；
+   - `<DATA_DIR>/learnings.md` 硬容量上限 **≤ 30 条（约 120 行）**，接近上限时强制在提案中合并或淘汰失效老规则。
+4. **先出提案、确认后再改文件 + 会话交接备忘**：
+   - Step 1：输出《本次提炼清单》（标明目标文件与 `新增 / 替换 / 合并淘汰`），停止等待用户确认；
+   - Step 2：确认后写入文件，并调用 `ledger.mjs mark-retro` 归零跨会话复盘计数器；
+   - Step 3：输出极简「会话交接备忘」（仅写当前进度、待办未完线索与下轮起点），方便开新会话无缝接着干。

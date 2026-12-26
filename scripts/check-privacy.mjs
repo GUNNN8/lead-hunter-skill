@@ -13,7 +13,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 const IGNORED_DIRS = new Set(['.git', '.local-docs', 'lead-hunter-data', 'node_modules', 'reports']);
-const FORBIDDEN_PUBLIC_FILES = new Set(['my-profile.md', 'leads.csv', 'leads.json', '.env']);
+const FORBIDDEN_PUBLIC_FILES = new Set(['my-profile.md', 'learnings.md', 'leads.csv', 'leads.json', '.env']);
 
 const STATIC_SECRET_PATTERNS = [
   { name: 'OpenAI/Gateway API Key', regex: /\bsk-[A-Za-z0-9_-]{20,}\b/g },

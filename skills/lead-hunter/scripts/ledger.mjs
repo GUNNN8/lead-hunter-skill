@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Lead Hunter — Zero-dependency local deduplication ledger, quality lint & exporter (v0.4)
+ * Lead Hunter — Zero-dependency local deduplication ledger, quality lint & exporter (v0.5)
  * Compatible with Node.js >= 18 (pure ESM, no third-party packages).
  *
  * Subcommands (all support --dir <rootDir> [--profile <slug>]):
@@ -16,6 +16,7 @@
  *   sync       --dir <rootDir> [--profile <slug>]
  *   stats      --dir <rootDir> [--profile <slug>] [--channel <ch>]
  *   invalid    --dir <rootDir> [--profile <slug>]
+ *   mark-retro --dir <rootDir> [--profile <slug>] [--note <text>]
  */
 
 import fs from 'node:fs';
@@ -27,6 +28,8 @@ export const DEFAULT_MAX_AGE_DAYS = 90;
 export const DEFAULT_SEEN_LIMIT = 200;
 export const DM_SIMILARITY_THRESHOLD = 0.55;
 export const ENGLISH_DM_MAX_WORDS = 140;
+export const RETRO_RUN_THRESHOLD = 5;
+export const RETRO_INVALID_THRESHOLD = 5;
 export const COMMENT_POACH_GUARD_NOTE = '非本人主帖评论区勿留评';
 export const COMPETITOR_NO_COMMENT_NOTE = COMMENT_POACH_GUARD_NOTE;
 export const NON_POST_NO_COMMENT_NOTE = '非帖文渠道无需评论';
@@ -266,6 +269,7 @@ function readProfileTitle(dirPath) {
 function readProfileSummary(slug, dirPath) {
   const { jsonPath, csvPath } = getLedgerPaths(dirPath);
   const hasProfileMd = fs.existsSync(path.join(dirPath, 'my-profile.md'));
+  const hasLearningsMd = fs.existsSync(path.join(dirPath, 'learnings.md'));
   const hasLedger = fs.existsSync(jsonPath) || fs.existsSync(csvPath);
   let totalLeads = 0;
   let totalRuns = 0;
@@ -291,6 +295,7 @@ function readProfileSummary(slug, dirPath) {
     data_dir: dirPath,
     title: readProfileTitle(dirPath),
     has_profile_md: hasProfileMd,
+    has_learnings_md: hasLearningsMd,
     has_ledger: hasLedger,
     total_leads: totalLeads,
     seen_posts_count: seenPostsCount,
@@ -1062,11 +1067,66 @@ function readCsvManualEdits(csvPath) {
   return edits;
 }
 
+function isInvalidLeadStatus(status) {
+  const st = String(status || '').trim().toLowerCase();
+  return st === '无效' || st === 'invalid' || st === '忽略' || st === '跳过';
+}
+
+export function normalizeRetroMeta(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      last_retro_at: '',
+      last_retro_runs_count: 0,
+      last_retro_invalid_keys: [],
+      retro_count: 0,
+      last_note: '',
+    };
+  }
+  return {
+    last_retro_at: String(raw.last_retro_at || '').trim(),
+    last_retro_runs_count: Number.isFinite(Number(raw.last_retro_runs_count))
+      ? Math.max(0, Number(raw.last_retro_runs_count))
+      : 0,
+    last_retro_invalid_keys: Array.isArray(raw.last_retro_invalid_keys)
+      ? Array.from(new Set(raw.last_retro_invalid_keys.map((k) => String(k || '').trim()).filter(Boolean)))
+      : [],
+    retro_count: Number.isFinite(Number(raw.retro_count)) ? Math.max(0, Number(raw.retro_count)) : 0,
+    last_note: String(raw.last_note || '').trim(),
+  };
+}
+
+export function computeRetroStatus(leads, runs, retro = null) {
+  const meta = normalizeRetroMeta(retro);
+  const runsSince = Math.max(0, runs.length - meta.last_retro_runs_count);
+  const reviewedInvalidSet = new Set(meta.last_retro_invalid_keys);
+  const unreviewedInvalid = leads.filter(
+    (l) => isInvalidLeadStatus(l.status) && !reviewedInvalidSet.has(l.dedup_key),
+  ).length;
+
+  const reasons = [];
+  if (runsSince >= RETRO_RUN_THRESHOLD) {
+    reasons.push(`已累计完成 ${runsSince} 轮未复盘巡航（达到 ${RETRO_RUN_THRESHOLD} 轮阈值）`);
+  }
+  if (unreviewedInvalid >= RETRO_INVALID_THRESHOLD) {
+    reasons.push(`已有 ${unreviewedInvalid} 条新标记「无效」的线索尚未复盘优化画像（达到 ${RETRO_INVALID_THRESHOLD} 条阈值）`);
+  }
+
+  return {
+    last_retro_at: meta.last_retro_at,
+    retro_count: meta.retro_count,
+    runs_since_last_retro: runsSince,
+    unreviewed_invalid_count: unreviewedInvalid,
+    retro_suggested: reasons.length > 0,
+    retro_reasons: reasons,
+  };
+}
+
 export function loadStore(dataDir) {
   const { jsonPath, csvPath } = getLedgerPaths(dataDir);
   let leads = [];
   let seenPosts = [];
   let runs = [];
+  let retro = normalizeRetroMeta(null);
   if (fs.existsSync(jsonPath)) {
     const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
     if (Array.isArray(raw)) {
@@ -1075,6 +1135,7 @@ export function loadStore(dataDir) {
       leads = Array.isArray(raw.leads) ? raw.leads : [];
       seenPosts = Array.isArray(raw.seen_posts) ? raw.seen_posts : [];
       runs = Array.isArray(raw.runs) ? raw.runs : [];
+      retro = normalizeRetroMeta(raw.retro);
     }
   }
 
@@ -1091,7 +1152,7 @@ export function loadStore(dataDir) {
       };
     });
   }
-  return { leads, seenPosts, runs };
+  return { leads, seenPosts, runs, retro };
 }
 
 export function loadLeads(dataDir) {
@@ -1128,6 +1189,20 @@ export function writeCsvSafe(csvPath, pendingCsvPath, csvText, writeFileFn = fs.
 export function saveStore(dataDir, leads, seenPosts = [], runs = [], options = {}) {
   const { dataDir: dir, jsonPath, csvPath, pendingCsvPath } = getLedgerPaths(dataDir);
   fs.mkdirSync(dir, { recursive: true });
+  let retroMeta;
+  if (options.retro !== undefined) {
+    retroMeta = normalizeRetroMeta(options.retro);
+  } else if (fs.existsSync(jsonPath)) {
+    try {
+      const existingRaw = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      retroMeta = normalizeRetroMeta(Array.isArray(existingRaw) ? null : existingRaw.retro);
+    } catch {
+      retroMeta = normalizeRetroMeta(null);
+    }
+  } else {
+    retroMeta = normalizeRetroMeta(null);
+  }
+
   const payload = {
     schema_version: 3,
     updated_at: new Date().toISOString(),
@@ -1135,6 +1210,7 @@ export function saveStore(dataDir, leads, seenPosts = [], runs = [], options = {
     leads,
     seen_posts: seenPosts,
     runs,
+    retro: retroMeta,
   };
   writeJsonAtomic(jsonPath, JSON.stringify(payload, null, 2) + '\n');
 
@@ -1162,20 +1238,20 @@ export function saveStore(dataDir, leads, seenPosts = [], runs = [], options = {
 }
 
 export function saveLeads(dataDir, leads) {
-  const { seenPosts, runs } = loadStore(dataDir);
-  return saveStore(dataDir, leads, seenPosts, runs);
+  const { seenPosts, runs, retro } = loadStore(dataDir);
+  return saveStore(dataDir, leads, seenPosts, runs, { retro });
 }
 
 export function initLedger(dataDir) {
   const { dataDir: dir, reportsDir, jsonPath, csvPath } = getLedgerPaths(dataDir);
   fs.mkdirSync(dir, { recursive: true });
   fs.mkdirSync(reportsDir, { recursive: true });
-  const { leads, seenPosts, runs } = loadStore(dir);
+  const { leads, seenPosts, runs, retro } = loadStore(dir);
   let csvLocked = false;
   let pendingCsvPath = '';
   let csvWarning = '';
   if (!fs.existsSync(jsonPath) || !fs.existsSync(csvPath)) {
-    const saved = saveStore(dir, leads, seenPosts, runs);
+    const saved = saveStore(dir, leads, seenPosts, runs, { retro });
     csvLocked = saved.csvLocked;
     pendingCsvPath = saved.pendingCsvPath;
     csvWarning = saved.csvWarning;
@@ -1195,8 +1271,8 @@ export function initLedger(dataDir) {
 
 export function syncLedger(dataDir, options = {}) {
   initLedger(dataDir);
-  const { leads, seenPosts, runs } = loadStore(dataDir);
-  const saved = saveStore(dataDir, leads, seenPosts, runs, options);
+  const { leads, seenPosts, runs, retro } = loadStore(dataDir);
+  const saved = saveStore(dataDir, leads, seenPosts, runs, { ...options, retro });
   return {
     synced: !saved.csvLocked,
     total: saved.total,
@@ -1206,6 +1282,31 @@ export function syncLedger(dataDir, options = {}) {
     csv_path: saved.csvPath,
     csv_locked: saved.csvLocked,
     ...(saved.pendingCsvPath ? { pending_csv_path: saved.pendingCsvPath, csv_warning: saved.csvWarning } : {}),
+  };
+}
+
+export function markRetro(dataDir, options = {}) {
+  initLedger(dataDir);
+  const { leads, seenPosts, runs, retro } = loadStore(dataDir);
+  const invalidKeys = leads
+    .filter((l) => isInvalidLeadStatus(l.status))
+    .map((l) => l.dedup_key);
+  const nextRetro = normalizeRetroMeta({
+    last_retro_at: options.at || new Date().toISOString(),
+    last_retro_runs_count: runs.length,
+    last_retro_invalid_keys: invalidKeys,
+    retro_count: retro.retro_count + 1,
+    last_note: options.note || '',
+  });
+  const saved = saveStore(dataDir, leads, seenPosts, runs, {
+    skipCsv: true,
+    retro: nextRetro,
+  });
+  return {
+    marked: true,
+    retro: nextRetro,
+    retro_status: computeRetroStatus(leads, runs, nextRetro),
+    json_path: saved.jsonPath,
   };
 }
 
@@ -1340,7 +1441,7 @@ function findDuplicateMatch(existingLeads, candidate, customRegistry = null) {
 
 export function appendLeads(dataDir, rawItems, defaults = {}) {
   initLedger(dataDir);
-  const { leads: existing, seenPosts, runs } = loadStore(dataDir);
+  const { leads: existing, seenPosts, runs, retro } = loadStore(dataDir);
   const customRegistry = loadCustomChannels(dataDir);
   const effectiveDefaults = { ...defaults, customRegistry };
 
@@ -1405,6 +1506,7 @@ export function appendLeads(dataDir, rawItems, defaults = {}) {
   const saved = saveStore(dataDir, existing, seenPosts, runs, {
     csvWriter: defaults.csvWriter,
     customRegistry,
+    retro,
   });
   return {
     added_count: added.length,
@@ -1427,7 +1529,7 @@ export function appendLeads(dataDir, rawItems, defaults = {}) {
 
 export function markSeenPosts(dataDir, rawItems, defaults = {}) {
   initLedger(dataDir);
-  const { leads, seenPosts, runs } = loadStore(dataDir);
+  const { leads, seenPosts, runs, retro } = loadStore(dataDir);
   const customRegistry = loadCustomChannels(dataDir);
   const items = Array.isArray(rawItems) ? rawItems : [rawItems];
 
@@ -1455,7 +1557,7 @@ export function markSeenPosts(dataDir, rawItems, defaults = {}) {
     addedCount += 1;
   }
 
-  const saved = saveStore(dataDir, leads, seenPosts, runs, { skipCsv: true });
+  const saved = saveStore(dataDir, leads, seenPosts, runs, { skipCsv: true, retro });
   return {
     added_count: addedCount,
     seen_posts_count: saved.seen_posts_count,
@@ -1516,7 +1618,7 @@ export function normalizeRunRecord(raw, defaults = {}) {
 
 export function recordRun(dataDir, rawRun, defaults = {}) {
   initLedger(dataDir);
-  const { leads, seenPosts, runs } = loadStore(dataDir);
+  const { leads, seenPosts, runs, retro } = loadStore(dataDir);
   const customRegistry = loadCustomChannels(dataDir);
   const normalized = normalizeRunRecord(rawRun, {
     ...defaults,
@@ -1528,7 +1630,7 @@ export function recordRun(dataDir, rawRun, defaults = {}) {
   } else {
     runs.push(normalized);
   }
-  const saved = saveStore(dataDir, leads, seenPosts, runs, { skipCsv: true });
+  const saved = saveStore(dataDir, leads, seenPosts, runs, { skipCsv: true, retro });
   return {
     run: normalized,
     runs_count: saved.runs_count,
@@ -1599,7 +1701,7 @@ export function summarizeKeywordHistory(runs, channel = '') {
 }
 
 export function getDedupKeys(dataDir, options = {}) {
-  const { leads: allLeads, seenPosts: allSeenPosts, runs: allRuns } = loadStore(dataDir);
+  const { leads: allLeads, seenPosts: allSeenPosts, runs: allRuns, retro } = loadStore(dataDir);
   const customRegistry = loadCustomChannels(dataDir);
   const channelFilter = options.channel ? normalizeChannel(options.channel, customRegistry) : '';
   const seenLimit =
@@ -1619,6 +1721,7 @@ export function getDedupKeys(dataDir, options = {}) {
 
   const uniqueSeenUrls = Array.from(new Set([...seenPosts].reverse().map((s) => s.canonical_url)));
   const boundedSeenUrls = seenLimit > 0 ? uniqueSeenUrls.slice(0, seenLimit) : uniqueSeenUrls;
+  const retroStatus = computeRetroStatus(allLeads, allRuns, retro);
 
   return {
     channel: channelFilter || 'all',
@@ -1644,11 +1747,15 @@ export function getDedupKeys(dataDir, options = {}) {
     seen_post_urls: boundedSeenUrls,
     runs_count: runs.length,
     keyword_history: summarizeKeywordHistory(allRuns, channelFilter),
+    runs_since_last_retro: retroStatus.runs_since_last_retro,
+    unreviewed_invalid_count: retroStatus.unreviewed_invalid_count,
+    retro_suggested: retroStatus.retro_suggested,
+    retro_reasons: retroStatus.retro_reasons,
   };
 }
 
 export function getLedgerStats(dataDir, options = {}) {
-  const { leads: allLeads, seenPosts, runs } = loadStore(dataDir);
+  const { leads: allLeads, seenPosts, runs, retro } = loadStore(dataDir);
   const customRegistry = loadCustomChannels(dataDir);
   const channelFilter = options.channel ? normalizeChannel(options.channel, customRegistry) : '';
   const leads = channelFilter
@@ -1676,6 +1783,8 @@ export function getLedgerStats(dataDir, options = {}) {
     bySourceType[src] = (bySourceType[src] || 0) + 1;
   }
 
+  const retroStatus = computeRetroStatus(allLeads, runs, retro);
+
   return {
     channel: channelFilter || 'all',
     total_leads: leads.length,
@@ -1690,15 +1799,15 @@ export function getLedgerStats(dataDir, options = {}) {
       ? runs.filter((r) => normalizeChannel(r.channel) === channelFilter).length
       : runs.length,
     keyword_history: summarizeKeywordHistory(runs, channelFilter),
+    retro_status: retroStatus,
+    retro_suggested: retroStatus.retro_suggested,
+    retro_reasons: retroStatus.retro_reasons,
   };
 }
 
 export function getInvalidLeads(dataDir) {
   const leads = loadLeads(dataDir);
-  return leads.filter((l) => {
-    const st = String(l.status || '').trim().toLowerCase();
-    return st === '无效' || st === 'invalid' || st === '忽略' || st === '跳过';
-  });
+  return leads.filter((l) => isInvalidLeadStatus(l.status));
 }
 
 function resolveUniqueReportPath(reportsDir, baseName) {
@@ -1775,11 +1884,13 @@ export function generateReport(dataDir, options = {}) {
     }).run;
   }
 
-  const { leads: allLeads, seenPosts, runs } = loadStore(dataDir);
+  const { leads: allLeads, seenPosts, runs, retro } = loadStore(dataDir);
   const saved = saveStore(dataDir, allLeads, seenPosts, runs, {
     csvWriter: options.csvWriter,
     customRegistry,
+    retro,
   });
+  const retroStatus = computeRetroStatus(allLeads, runs, retro);
 
   if (!runSummary && runId) {
     runSummary = runs.find((r) => r.run_id === runId) || null;
@@ -1815,6 +1926,9 @@ export function generateReport(dataDir, options = {}) {
     runId ? `- **批次 ID**：\`${runId}\`` : null,
     `- **使用提醒**：请按「打开原帖/主页 → 复制话术微调 → 人工粘贴回车发送 → 回 \`leads.csv\` 更新状态」执行；${COMMENT_POACH_GUARD_NOTE}，仅发 1 对 1 私信。`,
     xhsTip,
+    retroStatus.retro_suggested
+      ? `- **🔁 复盘提醒**：${retroStatus.retro_reasons.join('；')}——建议调用 \`workflow-retro\` 提炼经验并更新 \`learnings.md\`。`
+      : null,
     saved.csvLocked ? `- **⚠️ 表格占锁提醒**：${saved.csvWarning}` : null,
     '',
     '---',
@@ -1887,6 +2001,10 @@ export function generateReport(dataDir, options = {}) {
     tier_a: tierACount,
     tier_b: tierBCount,
     has_run_recap: Boolean(runSummary),
+    runs_since_last_retro: retroStatus.runs_since_last_retro,
+    unreviewed_invalid_count: retroStatus.unreviewed_invalid_count,
+    retro_suggested: retroStatus.retro_suggested,
+    retro_reasons: retroStatus.retro_reasons,
     csv_locked: saved.csvLocked,
     ...(saved.pendingCsvPath ? { pending_csv_path: saved.pendingCsvPath, csv_warning: saved.csvWarning } : {}),
   };
@@ -2088,9 +2206,16 @@ function runCli() {
       console.log(JSON.stringify({ count: items.length, leads: items }, null, 2));
       return;
     }
+    if (command === 'mark-retro') {
+      const result = markRetro(dataDir, {
+        note: opts.note ? String(opts.note) : '',
+      });
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
 
     console.error(
-      '用法: node ledger.mjs <profiles|channels|schema|init|keys|append|mark-seen|record-run|report|sync|stats|invalid> --dir <rootDir> [--profile <slug>] [--channel <name>] [--file <json>|--stdin|--url <url>] [--summary-file <json>] [--max-age-days 90] [--seen-limit 200] [--run-id <id>] [--date YYYY-MM-DD]',
+      '用法: node ledger.mjs <profiles|channels|schema|init|keys|append|mark-seen|record-run|report|sync|stats|invalid|mark-retro> --dir <rootDir> [--profile <slug>] [--channel <name>] [--file <json>|--stdin|--url <url>] [--summary-file <json>] [--max-age-days 90] [--seen-limit 200] [--run-id <id>] [--date YYYY-MM-DD] [--note <text>]',
     );
     process.exitCode = 1;
   } catch (err) {
