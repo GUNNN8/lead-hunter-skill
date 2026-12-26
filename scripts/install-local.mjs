@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Install/sync all skills under skills/* (e.g. lead-hunter + workflow-retro)
+ * Install/sync skills under skills/* (lead-hunter)
  * into local desktop Agent skill directories.
  * Supports DSH, WorkBuddy, Antigravity, standard ~/.agents/skills, and Claude Code/Cowork.
  * Zero third-party dependencies.

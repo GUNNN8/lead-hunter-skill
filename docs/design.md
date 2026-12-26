@@ -25,7 +25,7 @@ Skill 代码本体与用户私有数据**严格物理分离**，并支持**多�
 
 | 层次 | 目录位置 | 内容 | 是否进入公开仓库 |
 |---|---|---|---|
-| **Skill 程序本体（双技能包）** | `skills/lead-hunter/` + `skills/workflow-retro/`（或宿主全局技能目录） | 寻客执行 SOP（`lead-hunter`）与独立复盘进化 SOP（`workflow-retro`），按需渐进加载 | ✅ 100% 通用脱敏，可公开分发 |
+| **Skill 程序本体（单包自包含）** | `skills/lead-hunter/`（或宿主全局技能目录） | 寻客执行 SOP、10 渠道攻略、按需复盘手册（`references/retro-sop.md`）与 `ledger.mjs`，零外部依赖 | ✅ 100% 通用脱敏，可公开分发 |
 | **默认用户数据目录（单业务兼容）** | 固定全局优先目录（`用户显式指定 > ~/lead-hunter-data/ > 桌面/找客户台账/ > <cwd>/lead-hunter-data/`） | `my-profile.md`、`learnings.md`（执行经验）、`leads.json`（v3）、`leads.csv`、`reports/*.md`、`custom-channels/*.md`（可选） | ❌ 严禁提交，升级 Skill 不丢失 |
 | **多业务命名档案目录（可选）** | `<ROOT_DATA_DIR>/profiles/<slug>/`（通过 `--profile <slug>` 切换） | 每条产品线/行业独立的 `my-profile.md`、`learnings.md`、`leads.json`、`leads.csv`、`reports/*.md`、`custom-channels/*.md` | ❌ 严禁提交，避免跨行业混表 |
 
@@ -124,18 +124,18 @@ Skill 代码本体与用户私有数据**严格物理分离**，并支持**多�
 
 ---
 
-## 6. 联动复盘与自我迭代子技能（`workflow-retro`）
+## 6. 按需加载的复盘与自我迭代模块（`references/retro-sop.md`）
 
-将“业务执行（`lead-hunter`）”与“经验提炼（`workflow-retro`）”拆分为独立 Skill，平时寻客不加载复盘规则，达到触发条件或会话收尾时按需激活：
+将“业务执行（`SKILL.md`）”与“经验复盘（`references/retro-sop.md`）”在**同一个 `lead-hunter` 单包内按需解耦**：平时寻客不加载复盘规则（零上下文浪费），仅在达到触发条件或会话收尾时按需读取，同时让 SkillHub 分发与用户安装保持单包开箱即用：
 
 ### 6.1 双轨防遗忘触发机制
 1. **跨会话确定性硬计数（`ledger.mjs` 驱动）**：
    - `leads.json` 记录 `retro` 元数据：`{ last_retro_at, last_retro_runs_count, last_retro_invalid_keys, retro_count, last_note }`（向后兼容无该字段的旧台账）；
    - `keys` / `stats` / `report` 自动计算 `runs_since_last_retro`（距离上次复盘的新增巡航轮次）与 `unreviewed_invalid_count`（用户新标为 `无效` 且尚未复盘的线索数）；
-   - 当 **`runs_since_last_retro >= 5`** 或 **`unreviewed_invalid_count >= 5`** 时返回 `retro_suggested: true` 与具体 `retro_reasons`，驱动 `lead-hunter` 主动暂停并提醒调用 `workflow-retro`。
-2. **会话内实时软触发（`lead-hunter` 末尾 2 行提醒）**：
+   - 当 **`runs_since_last_retro >= 5`** 或 **`unreviewed_invalid_count >= 5`** 时返回 `retro_suggested: true` 与具体 `retro_reasons`，驱动 Agent 主动暂停并提醒进入复盘。
+2. **会话内实时软触发（`SKILL.md` 末尾 2 行提醒）**：
    - 本会话累计处理超过 **20 个目标线索**，或完成 **5 次完整获客闭环**；
-   - 连续遇到 **2 次以上同类报错/反爬拦截**，或摸索出明显更快的新路径时，解决当前步骤后立即提醒调用 `workflow-retro`。
+   - 连续遇到 **2 次以上同类报错/反爬拦截**，或摸索出明显更快的新路径时，解决当前步骤后立即提醒按 `references/retro-sop.md` 复盘。
 
 ### 6.2 三层隔离落盘与硬约束
 1. **仅提取跨会话增量经验（拒绝一次性流水）**：围绕 3 个维度（仅写有变化的项）：**提速捷径** / **踩坑与规避** / **规则修正**；每条严格 **1~2 句话**并带 `(YYYY-MM-DD)` 日期戳。

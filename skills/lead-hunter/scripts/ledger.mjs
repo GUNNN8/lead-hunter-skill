@@ -1927,7 +1927,7 @@ export function generateReport(dataDir, options = {}) {
     `- **使用提醒**：请按「打开原帖/主页 → 复制话术微调 → 人工粘贴回车发送 → 回 \`leads.csv\` 更新状态」执行；${COMMENT_POACH_GUARD_NOTE}，仅发 1 对 1 私信。`,
     xhsTip,
     retroStatus.retro_suggested
-      ? `- **🔁 复盘提醒**：${retroStatus.retro_reasons.join('；')}——建议调用 \`workflow-retro\` 提炼经验并更新 \`learnings.md\`。`
+      ? `- **🔁 复盘提醒**：${retroStatus.retro_reasons.join('；')}——建议按 \`references/retro-sop.md\` 执行复盘，提炼经验并更新 \`learnings.md\`。`
       : null,
     saved.csvLocked ? `- **⚠️ 表格占锁提醒**：${saved.csvWarning}` : null,
     '',

@@ -48,29 +48,28 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SKILL_ROOT = path.join(REPO_ROOT, 'skills', 'lead-hunter');
-const RETRO_SKILL_ROOT = path.join(REPO_ROOT, 'skills', 'workflow-retro');
 const LEDGER_CLI = path.join(SKILL_ROOT, 'scripts', 'ledger.mjs');
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'lead-hunter-test-'));
 }
 
-test('Skill bundle has valid v0.5 frontmatter for lead-hunter and workflow-retro with all required files', () => {
+test('Single self-contained lead-hunter v0.5 bundle has valid frontmatter, retro SOP, and all channel references', () => {
   const skillMd = fs.readFileSync(path.join(SKILL_ROOT, 'SKILL.md'), 'utf8');
   assert.match(skillMd, /^---\r?\n[\s\S]*?name:\s*lead-hunter[\s\S]*?version:\s*0\.5\.0/);
-  assert.match(skillMd, /workflow-retro/);
+  assert.match(skillMd, /references\/retro-sop\.md/);
   assert.match(skillMd, /learnings\.md/);
 
-  const retroSkillMd = fs.readFileSync(path.join(RETRO_SKILL_ROOT, 'SKILL.md'), 'utf8');
-  assert.match(retroSkillMd, /^---\r?\n[\s\S]*?name:\s*workflow-retro[\s\S]*?version:\s*0\.5\.0/);
-  assert.match(retroSkillMd, /本次提炼清单/);
-  assert.match(retroSkillMd, /mark-retro/);
-  assert.equal(fs.existsSync(path.join(RETRO_SKILL_ROOT, 'templates/learnings-template.md')), true);
+  const retroSop = fs.readFileSync(path.join(SKILL_ROOT, 'references/retro-sop.md'), 'utf8');
+  assert.match(retroSop, /本次提炼清单/);
+  assert.match(retroSop, /mark-retro/);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'skills', 'workflow-retro')), false);
 
   const requiredFiles = [
     'SKILL.md',
     'references/browser-sop.md',
     'references/outreach-rules.md',
+    'references/retro-sop.md',
     'references/channels/xiaohongshu.md',
     'references/channels/facebook.md',
     'references/channels/reddit.md',
@@ -84,6 +83,7 @@ test('Skill bundle has valid v0.5 frontmatter for lead-hunter and workflow-retro
     'references/channels/_custom-template.md',
     'templates/profile-packaging.md',
     'templates/profile-equipment.md',
+    'templates/learnings-template.md',
     'scripts/ledger.mjs',
   ];
   for (const rel of requiredFiles) {
@@ -1067,7 +1067,7 @@ test('Cross-session workflow-retro trigger fires at 5 runs or 5 invalid leads an
     const rep = generateReport(tmp, { channel: 'xiaohongshu', runId: 'run-5', date: '2026-12-26' });
     assert.equal(rep.retro_suggested, true);
     const repMd = fs.readFileSync(rep.report_path, 'utf8');
-    assert.match(repMd, /复盘提醒.*workflow-retro/);
+    assert.match(repMd, /复盘提醒.*retro-sop\.md/);
 
     // mark-retro via CLI resets the counter without touching leads.csv
     const retroCli = JSON.parse(

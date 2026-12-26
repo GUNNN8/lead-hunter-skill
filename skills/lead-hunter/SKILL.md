@@ -2,9 +2,9 @@
 name: lead-hunter
 display_name: 自动寻客助手（Lead Hunter）
 display_name_en: Lead Hunter
-description: 通用全渠道 B2B 自动寻客与线索去重技能。支持小红书、Facebook、Reddit、海外独立站(Shopify/官网)、国内招中标公告、抖音、LinkedIn、Google Maps、知乎、Instagram/TikTok 及用户自定义渠道。自动筛除同行广告与纯 C 端、沉淀去重台账、生成差异化去硬广破冰草稿（私信/冷邮件/电联），并支持多业务档案隔离与画像复盘。遵循「先对齐再开工 → 边逛边筛即时落盘 → 原生复盘交付」，只读不写、绝不自动群发。
-description_zh: 通用全渠道 B2B 自动寻客技能：支持多业务档案与自定义渠道扩展，覆盖国内外社媒、公开招中标、海外独立站与地图名录，即时写入去重 CSV 台账与原生复盘 Markdown 清单。
-description_en: Portable omni-channel B2B lead-hunting skill with multi-profile isolation, custom channel extensibility, pre-run alignment, 4 acquisition modes (public feeds, SERP+enrichment, social cruising, local maps), deduplicated CSV ledger with draft lint, and natural outreach drafts.
+description: 通用全渠道 B2B 自动寻客与自我迭代技能。支持小红书、Facebook、Reddit、海外独立站(Shopify/官网)、国内招中标公告、抖音、LinkedIn、Google Maps、知乎、Instagram/TikTok 及用户自定义渠道。自动筛除同行广告与纯 C 端、沉淀去重台账、生成差异化去硬广破冰草稿（私信/冷邮件/电联），并内置多业务档案隔离与按需复盘进化（learnings.md + 交接备忘）。遵循「先对齐再开工 → 边逛边筛即时落盘 → 原生复盘交付」，只读不写、绝不自动群发。
+description_zh: 通用全渠道 B2B 自动寻客与自迭代技能：单包开箱即用，支持多业务档案、自定义渠道与按需复盘落盘 learnings.md，覆盖国内外社媒、公开招中标、海外独立站与地图名录。
+description_en: Portable self-iterating omni-channel B2B lead-hunting skill with multi-profile isolation, custom channels, 4 acquisition modes, deduplicated CSV ledger with draft lint, and on-demand retrospective evolution (learnings.md + handoff memo).
 version: 0.5.0
 ---
 
@@ -129,14 +129,15 @@ version: 0.5.0
    - 自动将复盘写入 `leads.json` 的 `runs`（供下次词库复利），输出 `reports/YYYY-MM-DD-<channel>.md` 并更新 UTF-8 BOM `leads.csv`（保留用户手改的 `跟进状态` 和 `备注`）。
 2. **聊天窗口输出极简战报**（8~12 行内）：业务档案 + 渠道 + 实际搜索词 + 漏斗数 + 净新增数（A/B 级）+ 异常提醒 + 可点击文件路径（`leads.csv` 与本次 `reports/...md`）。
 
-### 复盘与防遗忘触发规则（联动 `workflow-retro`）
-- **按轮次 / 线索量触发**：每完成 **5 次**完整的获客闭环（或 `ledger.mjs` 返回 `retro_suggested: true`，或本会话已连续处理超过 **20 个**目标线索）时，暂停下一步，主动提醒用户：**“当前已积累较多执行经验，是否立即调用 `workflow-retro` 提炼并落盘？”**
-- **按异常 / 捷径触发**：在本次会话中连续遇到 **2 次以上**同类报错、反爬拦截，或摸索出了明显更快的新路径，在解决完当前步骤后，立刻提醒调用 `workflow-retro`。
+### 复盘与防遗忘触发规则（按需加载 `references/retro-sop.md`）
+- **按轮次 / 线索量触发**：每完成 **5 次**完整的获客闭环（或 `ledger.mjs` 返回 `retro_suggested: true`，或本会话已连续处理超过 **20 个**目标线索）时，暂停下一步，主动提醒用户：**“当前已积累较多执行经验，是否立即按复盘流程提炼并落盘到 `learnings.md`？”**
+- **按异常 / 捷径触发**：在本次会话中连续遇到 **2 次以上**同类报错、反爬拦截，或摸索出了明显更快的新路径，在解决完当前步骤后，立刻提醒进入复盘。
+- **执行入口**：当用户同意复盘或主动说「复盘 / 会话收尾 / 整理经验 / 优化画像」时，**再读取 `references/retro-sop.md`** 并严格执行「先出《本次提炼清单》提案 → 确认后再更新 `learnings.md`（冲突直替、≤30 条）+ `ledger.mjs mark-retro` → 输出极简会话交接备忘」。
 
 ### 可选闭环命令
 - **列出内置与当前档案已建自定义渠道**：`ledger.mjs channels --dir "<ROOT_DATA_DIR>" [--profile <slug>]`
 - **查看累计台账、高效词与复盘提醒状态**：`ledger.mjs stats --dir "<ROOT_DATA_DIR>" [--profile <slug>] [--channel <ch>]`
-- **查看标为 `无效` 的线索（或交由 `workflow-retro` 统一复盘）**：`ledger.mjs invalid --dir "<ROOT_DATA_DIR>" [--profile <slug>]`
+- **查看标为 `无效` 的线索（或进入 `references/retro-sop.md` 统一复盘）**：`ledger.mjs invalid --dir "<ROOT_DATA_DIR>" [--profile <slug>]`
 - **解除 Excel 占锁后的 pending 同步**：`ledger.mjs sync --dir "<ROOT_DATA_DIR>" [--profile <slug>]`
 
 ---
