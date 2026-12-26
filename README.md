@@ -21,11 +21,11 @@
 | **Mode 1：免登录公开源** | **国内招中标** (`tender`) | 中国政府采购网 `search.ccgp.gov.cn`、公共资源交易平台与搜索聚合中标/采购公告 | 零 | 招中标公告（电联/商务对接） |
 | **Mode 2：外围 SERP + 富化** | **海外独立站 / 官网** (`shopify` / `website`) | Google/Bing Dorks 发现垂直品牌 + 抓取首页与 `/contact` 公开商务邮箱 | 零 | 官网/名录建联（英文 Cold Email） |
 | **Mode 2：外围 SERP + 极低频核验** | **LinkedIn** (`linkedin`) | `site:linkedin.com/posts` 或 `/in` 外围初筛 + Ego Lite 慢速核验（≤15 页/轮） | 高（严禁站内狂翻） | 自发求购 / 官网名录建联 |
-| **Mode 3：社媒深挖** | **小红书** (`xiaohongshu`) | Ego Lite + B 端场景锚词 + 卡片直取 + 纯封面图兜底 + 按帖型分流评论 | 中 | 自发求购 / 评论截流 |
-| **Mode 3：社媒深挖** | **Facebook** (`facebook`) | Ego Lite 搜 Groups / Recent Posts，过滤海外同行刷屏与匿名成员处理 | 中 | 自发求购 / 评论截流 |
-| **Mode 3：社媒深挖** | **抖音** (`douyin`) | Ego Lite 搜近期高热避坑/测评视频，主抓评论区近期询价买家与 `sec_uid` 主页 | 中高（≤8 视频/轮） | 评论截流 / 自发求购 |
-| **Mode 3：外围直达 + 浏览器** | **知乎** (`zhihu`) | `site:zhihu.com/question` 外围直达 + 按时间排序看近期回答与高赞评论追问 | 低 | 自发求购 / 评论截流 |
-| **Mode 3：外围初筛 + 主页 Bio** | **Instagram / TikTok** | 外围初筛成长期垂直品牌 + 核验主页 Bio 官网/Linktree/邮箱与 90 天活跃度 | 中 | 官网/名录建联 / 评论截流 |
+| **Mode 3：社媒辅助检索** | **小红书** (`xiaohongshu`) | 可见浏览器 + B 端场景锚词 + 卡片直取 + 纯封面图核对（不采 IP 属地，严禁批量爬评论） | 中 | 自发求购 / 公开讨论询盘 |
+| **Mode 3：社媒辅助检索** | **Facebook** (`facebook`) | 可见浏览器搜 Groups / Recent Posts，过滤海外同行刷屏与匿名成员处理 | 中 | 自发求购 / 公开讨论询盘 |
+| **Mode 3：社媒辅助检索** | **抖音** (`douyin`) | 遵守平台条款与频控，轻量浏览公开开店/选型求购视频与首屏公开询盘（≤5 条/轮，不采 IP 属地） | 中高（严格控速） | 自发求购 / 公开讨论询盘 |
+| **Mode 3：外围直达 + 浏览器** | **知乎** (`zhihu`) | `site:zhihu.com/question` 外围直达 + 按时间排序查看近期公开问答与首屏询盘 | 低 | 自发求购 / 公开讨论询盘 |
+| **Mode 3：外围初筛 + 主页 Bio** | **Instagram / TikTok** | 外围初筛成长期垂直品牌 + 核验主页 Bio 公开官网/邮箱与 90 天活跃度 | 中 | 官网/名录建联 / 公开讨论询盘 |
 | **Mode 4：本地商业地图** | **Google Maps** (`google_maps`) | Ego Lite 按城市商圈搜独立实体门店，提官网、电话、地址与最新评价活跃度 | 低 | 官网/名录建联 |
 | **Custom：自定义渠道** | 任意 `<slug>` | 丢一个网址，Agent 自动只读踩点 1~2 页生成 `<DATA_DIR>/custom-channels/<slug>.md`（Frontmatter 自动驱动中文名、专属去重参数与默认场景） | 视目标站而定 | 零手写、零改代码即插即用 |
 
@@ -102,15 +102,15 @@ lead-hunter-skill/
 │       │   ├── outreach-rules.md              # 4 场景分流、反同质化、Cold Email / 电联 / 社媒话术规范
 │       │   ├── retro-sop.md                   # 按需加载的复盘与自迭代 SOP（3维度提炼、冲突直替、≤30条上限、交接备忘）
 │       │   └── channels/
-│       │       ├── xiaohongshu.md             # 小红书攻略（B端锚词、卡片直取、纯图帖、按帖型分流评论）
+│       │       ├── xiaohongshu.md             # 小红书攻略（B端锚词、卡片直取、纯图帖、合规数据最小化）
 │       │       ├── facebook.md                # Facebook 攻略（Groups/Recent Posts、匿名成员、过滤同行）
 │       │       ├── reddit.md                  # Reddit 攻略（免登录 .json/.rss、old.reddit、零自推评论红线）
 │       │       ├── shopify-web.md             # 海外独立站/官网攻略（Dorks + /contact 邮箱富化 + Cold Email）
 │       │       ├── tender.md                  # 国内招中标攻略（ccgp 政采网/公共资源网 + 中标总包分包线索）
-│       │       ├── douyin.md                  # 抖音攻略（高热避坑/测评视频评论截流 + sec_uid + 强控速）
-│       │       ├── linkedin.md                # LinkedIn 攻略（外围 SERP 防封初筛 + 站内 ≤15 页低频核验）
-│       │       ├── google-maps.md             # Google Maps 攻略（海外独立门店官网/电话/评价活跃度）
-│       │       ├── zhihu.md                   # 知乎攻略（外围直达问答 + 时间排序高赞回答评论追问）
+│       │       ├── douyin.md                  # 抖音攻略（遵守条款与频控，公开开店/选型求购轻量浏览 ≤5条/轮）
+│       │       ├── linkedin.md                # LinkedIn 攻略（外围 SERP 防封初筛 + 站内 ≤10 页低频核验）
+│       │       ├── google-maps.md             # Google Maps 攻略（海外独立门店公开官网/电话/评价活跃度）
+│       │       ├── zhihu.md                   # 知乎攻略（外围直达问答 + 时间排序公开问答与首屏询盘）
 │       │       ├── instagram-tiktok.md        # IG & TikTok 攻略（外围初筛成长期品牌 + Bio 邮箱/活跃度）
 │       │       └── _custom-template.md        # 面向后续用户自定义私有垂直渠道的扩展卡模板
 │       ├── templates/

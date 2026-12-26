@@ -14,7 +14,7 @@ LinkedIn 是海外中大 B 端品牌方、供应链经理（Head of Supply Chain
        - `site:linkedin.com/posts ("launching" OR "new line" OR "rebranding") "<niche>" ("packaging" OR "MOQ" OR "manufacturer")`
      - **精准决策人主页（主动建联）**：
        - `site:linkedin.com/in ("Founder" OR "Head of Packaging" OR "Sourcing Manager" OR "Procurement") "<niche>" ("USA" OR "UK" OR "Australia" OR "Singapore")`
-  2. **Step 2 站内极低频核验（单次短跑 ≤ 12~15 页）**：
+  2. **Step 2 站内极低频核验（单次短跑 ≤ 10 页）**：
      - 从外围结果中先人工/语义精挑出 **最匹配的 8~12 条 URL**；
      - 用 **Ego Lite**（工作账号登录态）慢速点开（每页间隔 5~8 秒），核实发帖真实时间（是否 ≤ 90 天）、公司官网 URL 与真实业务匹配度；
      - **顺手看公司官网**：拿到决策人所在公司后，优先去其公开品牌官网查业务与官方邮箱，避免全部依赖 LinkedIn InMail 额度！

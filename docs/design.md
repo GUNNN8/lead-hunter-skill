@@ -1,4 +1,4 @@
-# Lead Hunter Skill — 产品与架构设计规格（v0.5）
+# Lead Hunter Skill — 产品与架构设计规格（v0.5.1）
 
 > **设计原则**：Doc-First、Agent-Native、零重型依赖、工具解耦、公私物理隔离、全渠道可插拔、合规只读、越跑越准。
 
@@ -11,10 +11,11 @@
 - **对抗平台 DOM 脆弱性**：传统硬编码爬虫脚本在社媒与网站改版后极易失效；改由通用 Agent 结合公开接口/搜索引擎/真实浏览器现场语义理解页面，配合轻量化渠道 SOP 与防坑提示，跨平台泛化能力更强、维护成本降一个量级。
 - **全渠道统一台账 + 面向自定义扩展**：无论是社媒显性求购（小红书/Facebook/Reddit/抖音/知乎）、外围搜索主动建联（海外独立站/LinkedIn/IG/TikTok）、本地商业地图（Google Maps）还是国内招中标公告（`tender`），最终都沉淀进同一套去重、防过期、质检与复盘体系；并为后续用户自定义私有渠道预留 `<DATA_DIR>/custom-channels/<slug>.md` 插槽。
 
-### 1.2 核心非目标（明确不做）
+### 1.2 核心非目标与合规底线（明确不做）
 - ❌ 不做独立前后端 Web 服务、不做重型数据库、不引入第三方 npm 依赖；
 - ❌ 不做自动批量评论、自动群发私信或自动发冷邮件（规避社媒 Shadowban、封号与邮箱进垃圾箱风险）；
 - ❌ 不做任何绕过登录墙或自动破解滑块/验证码（CAPTCHA）的能力；
+- ❌ 不做未经平台许可的批量评论区滚屏爬取，**不采集 IP 属地等个人隐私数据**（遵循数据最小化原则，仅在用户可见窗口与平台服务条款及频率限制下，辅助整理公开发布的 B2B 采购需求与公开业务联络信息，并完整留存来源链接与用途）；
 - ❌ 不在 Skill 内部耦合定时调度器（定时运行交由宿主原生调度能力承载）。
 
 ---
@@ -53,9 +54,9 @@ Skill 代码本体与用户私有数据**严格物理分离**，并支持**多�
 | **Mode 1：免登录公开源** | **国内公开招中标** (`tender`) | `channels/tender.md` | 中国政府采购网 `search.ccgp.gov.cn`、公共资源交易平台与搜索引擎聚合中标/采购公告 | 零 | `tender_notice` |
 | **Mode 2：外围 SERP + 富化** | **海外独立站 / 品牌官网** (`shopify` / `website`) | `channels/shopify-web.md` | Google/Bing Dorks 发现垂直品牌 + 轻量抓取首页与 `/contact` `/about` `/wholesale` 公开商务邮箱 | 零 | `public_listing` |
 | **Mode 2：外围 SERP + 极低频核验** | **LinkedIn** (`linkedin`) | `channels/linkedin.md` | 先用 `site:linkedin.com/posts` 或 `/in` 外围初筛，再精选 ≤15 页用 Ego Lite 慢速核验 | 高（严禁站内狂翻） | `buyer_post` / `public_listing` |
-| **Mode 3：强登录社媒深挖** | **小红书** (`xiaohongshu`) | `channels/xiaohongshu.md` | Ego Lite 登录工作小号，B 端场景锚词 + `section.note-item` 直取 + 纯图帖兜底 + 按帖型分流评论 | 中 | `buyer_post` / `competitor_comment` |
+| **Mode 3：强登录社媒深挖** | **小红书** (`xiaohongshu`) | `channels/xiaohongshu.md` | 用户可见浏览器辅助阅读，B 端场景锚词 + 纯图帖核对 + 仅看首屏公开 B2B 询盘（不采 IP 属地） | 中 | `buyer_post` / `competitor_comment` |
 | **Mode 3：强登录社媒深挖** | **Facebook** (`facebook`) | `channels/facebook.md` | Ego Lite 搜 Groups / Recent Posts，过滤巴基斯坦/南亚同行刷屏与匿名成员处理 | 中 | `buyer_post` / `competitor_comment` |
-| **Mode 3：强登录社媒深挖** | **抖音** (`douyin`) | `channels/douyin.md` | Ego Lite 登录工作小号，按近期搜高热避坑/测评视频，主抓**评论区近期询价买家**与 `sec_uid` 主页 | 中高（严格控速） | `competitor_comment` / `buyer_post` |
+| **Mode 3：强登录社媒深挖** | **抖音** (`douyin`) | `channels/douyin.md` | 遵守平台条款与频控，用户可见窗口轻量浏览公开开店/设备求购主帖与首屏公开询盘（≤5 条/轮，不采 IP 属地） | 中高（严格控速） | `buyer_post` / `competitor_comment` |
 | **Mode 3：外围直达 + 浏览器补充** | **知乎** (`zhihu`) | `channels/zhihu.md` | `site:zhihu.com/question` 外围直达高意向选型问答 + Ego Lite 按时间排序看近期回答与评论追问 | 低 | `buyer_post` / `competitor_comment` |
 | **Mode 3：外围初筛 + 主页 Bio** | **Instagram / TikTok** (`instagram` / `tiktok`) | `channels/instagram-tiktok.md` | 外围搜索初筛垂直品牌 + Ego Lite 核验 Bio 官网/Linktree/商务邮箱与近 90 天发帖活跃度 | 中 | `public_listing` / `competitor_comment` |
 | **Mode 4：本地商业地图** | **Google Maps** (`google_maps`) | `channels/google-maps.md` | Ego Lite 地图搜索 `<品类门店> <城市>`，提取门店名、官网、公开电话、地址与近期评价活跃度 | 低 | `public_listing` |
@@ -105,7 +106,7 @@ Skill 代码本体与用户私有数据**严格物理分离**，并支持**多�
 | `source_type` | CSV 中文标签 | `public_reply_draft` 规则 | 报告中 `dm_draft` 区块标题 | 典型渠道 |
 |---|---|---|---|---|
 | `buyer_post` | `自发求购` | 生成 1~2 句无硬广软回复 | `1 对 1 私信草稿` | 小红书 / FB / Reddit / 知乎 / LinkedIn 求购帖 |
-| `competitor_comment` | `评论截流` | 强制填 `非本人主帖评论区勿留评` | `1 对 1 私信草稿` | 小红书 / FB / 抖音 / 知乎 / Reddit 评论截流 |
+| `competitor_comment` | `公开讨论询盘` | 强制填 `非本人主帖评论区勿留评` | `1 对 1 私信草稿` | 小红书 / FB / 抖音 / 知乎 / Reddit 公开讨论中的 B2B 询盘 |
 | `public_listing` | `官网/名录建联` | 强制填 `非帖文渠道无需评论` | `冷邮件 / 主动建联破冰草稿` | 海外独立站 / 品牌官网 / Google Maps / LinkedIn 主页 / IG & TikTok Bio |
 | `tender_notice` | `招中标公告` | 强制填 `招中标公告无需评论` | `招中标电联 / 商务对接破冰草稿` | 中国政府采购网 / 公共资源交易平台 / 招标公告 |
 

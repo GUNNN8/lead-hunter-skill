@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Lead Hunter — Zero-dependency local deduplication ledger, quality lint & exporter (v0.5)
+ * Lead Hunter — Zero-dependency local deduplication ledger, quality lint & exporter (v0.5.1)
  * Compatible with Node.js >= 18 (pure ESM, no third-party packages).
  *
  * Subcommands (all support --dir <rootDir> [--profile <slug>]):
@@ -41,7 +41,7 @@ export const CSV_HEADERS = [
   '线索发布时间',
   '渠道',
   '意向等级',
-  '区域/IP',
+  '业务区域',
   '买家昵称',
   '来源场景',
   '原文痛点证据',
@@ -620,7 +620,7 @@ export function normalizeSourceType(input) {
 
 export function getSourceTypeLabel(sourceType) {
   const norm = normalizeSourceType(sourceType);
-  if (norm === 'competitor_comment') return '评论截流';
+  if (norm === 'competitor_comment') return '公开讨论询盘';
   if (norm === 'public_listing') return '官网/名录建联';
   if (norm === 'tender_notice') return '招中标公告';
   return '自发求购';
@@ -900,7 +900,7 @@ export function lintLeadDrafts(lead, comparisonLeads = []) {
         code: 'short_contextless_evidence',
         severity: 'low',
         buyer_name: lead.buyer_name,
-        message: `评论截流原文较短（${evLen} 字），建议补充原帖主题前缀（如「《原帖标题》评论：${ev}」）方便在总表中快速看懂需求。`,
+        message: `公开讨论询盘原文较短（${evLen} 字），建议补充原帖主题前缀（如「《原帖标题》讨论：${ev}」）方便在总表中快速看懂需求。`,
       });
     }
   }
@@ -2017,10 +2017,10 @@ export function getInputSchemas() {
         channel: 'xiaohongshu',
         tier: 'A',
         signal_date: '2026-12-18',
-        region: '广东（海外请标：海外 · IP:新加坡）',
-        buyer_name: '真实买家昵称',
+        region: '华南 / 马来西亚（仅填原文或公开业务资料自行披露的采购区域，不采 IP 属地）',
+        buyer_name: '真实买家名称或品牌名',
         source_type: 'buyer_post | competitor_comment | public_listing | tender_notice',
-        evidence_quote: '原文痛点/求购证据原句（评论截流短句请带《原帖标题》评论：前缀；官网/标讯写明需求或项目要点）',
+        evidence_quote: '原文痛点/求购证据原句（来自公开讨论的短句请带《原帖标题》讨论：前缀；官网/标讯写明需求或项目要点）',
         angle: '简短切入建议',
         public_reply_draft: '仅 buyer_post 填 20~45 字纯干货软回复；其余 3 种场景留空自动填护栏提示',
         dm_draft: '差异化 1 对 1 私信 / 英文冷邮件 / 招中标电联破冰草稿（同批次错开句式，仅用白名单筹码）',

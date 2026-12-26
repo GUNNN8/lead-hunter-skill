@@ -54,9 +54,9 @@ function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'lead-hunter-test-'));
 }
 
-test('Single self-contained lead-hunter v0.5 bundle has valid frontmatter, retro SOP, and all channel references', () => {
+test('Single self-contained lead-hunter v0.5.1 bundle has valid frontmatter, retro SOP, and all channel references', () => {
   const skillMd = fs.readFileSync(path.join(SKILL_ROOT, 'SKILL.md'), 'utf8');
-  assert.match(skillMd, /^---\r?\n[\s\S]*?name:\s*lead-hunter[\s\S]*?version:\s*0\.5\.0/);
+  assert.match(skillMd, /^---\r?\n[\s\S]*?name:\s*lead-hunter[\s\S]*?version:\s*0\.5\.1/);
   assert.match(skillMd, /references\/retro-sop\.md/);
   assert.match(skillMd, /learnings\.md/);
 

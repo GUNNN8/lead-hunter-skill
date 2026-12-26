@@ -11,8 +11,8 @@ Google Maps 是面向**海外实体门店 B2B 供货**（咖啡馆、奶茶店�
    - 按目标出口国家/城市细切，每次选 2~3 个城市商圈组合（避免被同一大区连锁店占满）：
      - 餐饮耗材/设备：`"specialty coffee shop" "Kuala Lumpur"`、`"artisan bakery" "Melbourne"`、`"bubble tea shop" "Toronto"`
      - 精品包装/礼品：`"chocolate boutique" "London"`、`"organic skincare boutique" "Sydney"`、`"gift shop" "Singapore"`
-2. **提取结构与防重规范**：
-   - 滚动左侧结果列表 1~2 屏（每次控在 15~25 家门店），点进符合画像的**独立中小品牌/精品门店**面板，提取：
+2. **提取结构与防重规范（仅取公开门店商业信息）**：
+   - 仅查看当前页前 15~20 家门店列表（控频低速，不批量爬取），点进符合画像的**独立中小品牌/精品门店**公开信息面板，提取：
      - `buyer_name`：门店/品牌名；
      - `post_url`：Google Maps 门店直达链接（`ledger.mjs` 会自动剥离易变的 `@lat,lng,zoom` 视口坐标段用于去重！）；
      - `author_url`：门店自有官网 URL（若面板挂了官网则必填，便于跨渠道去重并顺手取邮箱！）；
